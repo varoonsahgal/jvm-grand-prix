@@ -1,0 +1,11 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Lap 5 · Pit lane (256 MB, dump on OOM)" type="Application" factoryName="Application" folderName="Day 2">
+    <option name="MAIN_CLASS_NAME" value="dev.pitwall.Main" />
+    <module name="pitwall" />
+    <option name="PROGRAM_PARAMETERS" value="pitlane" />
+    <option name="VM_PARAMETERS" value="-Xmx256m -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=lap5.hprof" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>

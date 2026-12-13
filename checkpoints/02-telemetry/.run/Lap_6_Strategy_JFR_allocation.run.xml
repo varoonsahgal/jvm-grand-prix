@@ -1,0 +1,11 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Lap 6 · Strategy (JFR allocation)" type="Application" factoryName="Application" folderName="Day 2">
+    <option name="MAIN_CLASS_NAME" value="dev.pitwall.Main" />
+    <module name="pitwall" />
+    <option name="PROGRAM_PARAMETERS" value="strategy" />
+    <option name="VM_PARAMETERS" value="-XX:StartFlightRecording=filename=lap6.jfr,settings=profile" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>

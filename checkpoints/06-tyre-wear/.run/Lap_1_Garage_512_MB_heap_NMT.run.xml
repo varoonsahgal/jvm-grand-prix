@@ -1,0 +1,11 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Lap 1 · Garage (512 MB heap, NMT)" type="Application" factoryName="Application" folderName="Day 1">
+    <option name="MAIN_CLASS_NAME" value="dev.pitwall.Main" />
+    <module name="pitwall" />
+    <option name="PROGRAM_PARAMETERS" value="garage" />
+    <option name="VM_PARAMETERS" value="-Xmx512m -XX:NativeMemoryTracking=summary" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>

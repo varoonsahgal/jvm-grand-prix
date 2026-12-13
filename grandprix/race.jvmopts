@@ -1,0 +1,3 @@
+-Xmx160m
+-XX:+UseSerialGC
+-XX:TieredStopAtLevel=1

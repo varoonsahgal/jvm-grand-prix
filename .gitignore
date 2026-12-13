@@ -1,0 +1,31 @@
+# Java / Maven
+target/
+*.class
+hs_err_pid*
+.mvn/wrapper/maven-wrapper.jar
+dependency-reduced-pom.xml
+
+# What the labs write: recordings, dumps, logs, caches, lap times
+*.jfr
+*.hprof
+*.log
+*.aot
+*.aotconf
+laps.csv
+flame*.html
+alloc*.html
+
+# IDEs (the shared run configurations in .run/ and .vscode/ are kept)
+.idea/
+*.iml
+.vscode/*
+!.vscode/launch.json
+!.vscode/extensions.json
+!.vscode/settings.json
+
+# Site
+site/node_modules/
+site/dist/
+
+# OS
+.DS_Store

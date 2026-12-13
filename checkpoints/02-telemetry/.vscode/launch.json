@@ -1,0 +1,142 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "java",
+      "name": "Lap 1 · Garage (512 MB heap, NMT)",
+      "request": "launch",
+      "mainClass": "dev.pitwall.Main",
+      "args": "garage",
+      "console": "integratedTerminal",
+      "vmArgs": "-Xmx512m -XX:NativeMemoryTracking=summary"
+    },
+    {
+      "type": "java",
+      "name": "Lap 1 · Garage (compact headers)",
+      "request": "launch",
+      "mainClass": "dev.pitwall.Main",
+      "args": "garage",
+      "console": "integratedTerminal",
+      "vmArgs": "-Xmx512m -XX:NativeMemoryTracking=summary -XX:+UseCompactObjectHeaders"
+    },
+    {
+      "type": "java",
+      "name": "Lap 1 · Replay (256k stack)",
+      "request": "launch",
+      "mainClass": "dev.pitwall.Main",
+      "args": "replay",
+      "console": "integratedTerminal",
+      "vmArgs": "-Xss256k"
+    },
+    {
+      "type": "java",
+      "name": "Lap 2 · Race (JFR recording)",
+      "request": "launch",
+      "mainClass": "dev.pitwall.Main",
+      "args": "race",
+      "console": "integratedTerminal",
+      "vmArgs": "-XX:StartFlightRecording=filename=lap2.jfr,settings=profile"
+    },
+    {
+      "type": "java",
+      "name": "Lap 4 · Endurance (G1)",
+      "request": "launch",
+      "mainClass": "dev.pitwall.Main",
+      "args": "endurance",
+      "console": "integratedTerminal",
+      "vmArgs": "-Xmx768m -XX:+UseG1GC -Xlog:gc:file=gc-g1.log"
+    },
+    {
+      "type": "java",
+      "name": "Lap 4 · Endurance (ZGC)",
+      "request": "launch",
+      "mainClass": "dev.pitwall.Main",
+      "args": "endurance",
+      "console": "integratedTerminal",
+      "vmArgs": "-Xmx768m -XX:+UseZGC -Xlog:gc:file=gc-zgc.log"
+    },
+    {
+      "type": "java",
+      "name": "Lap 5 · Pit lane (256 MB, dump on OOM)",
+      "request": "launch",
+      "mainClass": "dev.pitwall.Main",
+      "args": "pitlane",
+      "console": "integratedTerminal",
+      "vmArgs": "-Xmx256m -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=lap5.hprof"
+    },
+    {
+      "type": "java",
+      "name": "Lap 6 · Strategy (JFR allocation)",
+      "request": "launch",
+      "mainClass": "dev.pitwall.Main",
+      "args": "strategy",
+      "console": "integratedTerminal",
+      "vmArgs": "-XX:StartFlightRecording=filename=lap6.jfr,settings=profile"
+    },
+    {
+      "type": "java",
+      "name": "Lap 7 · Warm-up",
+      "request": "launch",
+      "mainClass": "dev.pitwall.Main",
+      "args": "warmup",
+      "console": "integratedTerminal"
+    },
+    {
+      "type": "java",
+      "name": "Lap 7 · Warm-up (interpreter only)",
+      "request": "launch",
+      "mainClass": "dev.pitwall.Main",
+      "args": "warmup",
+      "console": "integratedTerminal",
+      "vmArgs": "-Xint"
+    },
+    {
+      "type": "java",
+      "name": "Lap 7 · Warm-up (rain at lap 20)",
+      "request": "launch",
+      "mainClass": "dev.pitwall.Main",
+      "args": "warmup --batches 30 --switch-at 20",
+      "console": "integratedTerminal"
+    },
+    {
+      "type": "java",
+      "name": "Lap 8 · Crew: CPU spike",
+      "request": "launch",
+      "mainClass": "dev.pitwall.Main",
+      "args": "crew spike",
+      "console": "integratedTerminal"
+    },
+    {
+      "type": "java",
+      "name": "Lap 8 · Crew: deadlock",
+      "request": "launch",
+      "mainClass": "dev.pitwall.Main",
+      "args": "crew deadlock",
+      "console": "integratedTerminal"
+    },
+    {
+      "type": "java",
+      "name": "Lap 8 · Crew: radio (platform pool)",
+      "request": "launch",
+      "mainClass": "dev.pitwall.Main",
+      "args": "crew radio",
+      "console": "integratedTerminal"
+    },
+    {
+      "type": "java",
+      "name": "Lap 8 · Crew: radio (virtual threads)",
+      "request": "launch",
+      "mainClass": "dev.pitwall.Main",
+      "args": "crew radio --virtual",
+      "console": "integratedTerminal"
+    },
+    {
+      "type": "java",
+      "name": "Lap 8 · Crew: contention",
+      "request": "launch",
+      "mainClass": "dev.pitwall.Main",
+      "args": "crew contention",
+      "console": "integratedTerminal"
+    }
+  ]
+}

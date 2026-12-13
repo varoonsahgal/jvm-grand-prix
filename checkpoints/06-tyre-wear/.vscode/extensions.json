@@ -1,0 +1,6 @@
+{
+  "recommendations": [
+    "vscjava.vscode-java-pack",
+    "oracle-labs-graalvm.visualvm-vscode"
+  ]
+}

@@ -1,0 +1,11 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Lap 8 · Crew: radio (platform pool)" type="Application" factoryName="Application" folderName="Day 3">
+    <option name="MAIN_CLASS_NAME" value="dev.pitwall.Main" />
+    <module name="pitwall" />
+    <option name="PROGRAM_PARAMETERS" value="crew radio" />
+    <option name="VM_PARAMETERS" value="" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>

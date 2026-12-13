@@ -1,0 +1,11 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Lap 4 · Endurance (ZGC)" type="Application" factoryName="Application" folderName="Day 2">
+    <option name="MAIN_CLASS_NAME" value="dev.pitwall.Main" />
+    <module name="pitwall" />
+    <option name="PROGRAM_PARAMETERS" value="endurance" />
+    <option name="VM_PARAMETERS" value="-Xmx768m -XX:+UseZGC -Xlog:gc:file=gc-zgc.log" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>

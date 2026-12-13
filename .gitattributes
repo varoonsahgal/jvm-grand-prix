@@ -1,0 +1,7 @@
+# Keep shell scripts runnable when the repo is cloned on Windows (CRLF breaks them in Git Bash and WSL)
+* text=auto
+mvnw text eol=lf
+*.sh text eol=lf
+*.cmd text eol=crlf
+*.png binary
+*.jpg binary
