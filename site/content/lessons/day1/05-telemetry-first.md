@@ -25,7 +25,8 @@ Two kinds of measurement answer two different questions.
 - **Timing the whole** says *how slow*: PitWall prints `5 sessions in 3,714 ms`. It's what you compare before and after a change.
 - **Profiling** says *where*: which methods, which allocations, which locks the time went into. It's what tells you what to change.
 
-Neither replaces the other. A profile without a timing can't tell you whether a fix worked, and a timing without a profile sends you to fix the wrong thing.
+> [!KEY] Timing says how slow; profiling says where
+> Neither replaces the other. A profile without a timing can't tell you whether a fix worked, and a timing without a profile sends you to fix the wrong thing.
 
 ## How a sampling profiler works
 
@@ -35,6 +36,14 @@ Sampling is cheap because the program runs at full speed between samples. The al
 
 > [!WARNING]
 > Older Java profilers had **safepoint bias**: they could only take a sample when a thread stopped at a *safepoint*, a place where the JVM knows the exact state of the thread, such as a method return or a loop's back edge. Tight loops with no safepoint inside them never appeared in the profile, and the time was blamed on whatever came next. JFR and async-profiler don't have that problem: they sample threads wherever they are. If an old profiler and JFR disagree, believe JFR.
+
+```quiz
+? Why does a sampling profiler disturb the program so much less than instrumentation?
+- Sampling records every call too, but writes them in a cheaper binary format
+- Sampling skips JDK methods, which are already optimised, and looks only at yours
++ The program runs at full speed between samples; instrumentation adds code to every method
+> Instrumentation counts exactly, but it slows small methods so much that it changes what it measures.
+```
 
 ## JDK Flight Recorder
 
@@ -83,6 +92,9 @@ dev.pitwall.telemetry.TelemetryParser.parse(String)                             
 
 (Trimmed to the first eight rows.) `hot-methods` shows the method that was *on top of the stack* in each sample: where the CPU actually was, not who called it. Here that's mostly JDK code, splitting strings, compiling regular expressions and parsing numbers. Lap 2 finds out which line of PitWall asked for all that.
 
+> [!KEY] Hot methods say what ran, not who asked
+> The top of the list is usually JDK code. The fix is in the code that called it, which a flame graph shows.
+
 These views answer most of the questions in this course:
 
 | `jfr view …` | Answers | Lap |
@@ -119,7 +131,7 @@ Three million calls, 1.25 µs each on average. Precise timing on a production JV
 
 ## async-profiler and flame graphs
 
-**async-profiler** is an open-source profiler for HotSpot JVMs on Linux and macOS. It samples Java *and* native code: the JIT compilers, the garbage collector, the operating system. It also draws the most useful picture in performance work, the **flame graph**. Start it with the JVM as an agent:
+**async-profiler** is an open-source profiler for HotSpot JVMs on Linux and macOS. It samples Java *and* native code: the JIT compilers, the garbage collector, the operating system. It also draws the most useful picture in performance work, the **flame graph**. Start it with the JVM as an **agent**, a native library the JVM loads at startup:
 
 ```console
 $ java -agentpath:/opt/homebrew/opt/async-profiler/lib/libasyncProfiler.dylib=start,event=cpu,file=flame-race.html \
@@ -140,6 +152,14 @@ Read a flame graph like this:
 Read this one from the bottom up and the starter's problem is almost visible already: `parse` spends a big share of its time in `String.matches`, and inside that, `Pattern.compile`. The regular expression is compiled again for every one of 3 million lines.
 
 async-profiler has more modes than CPU: `event=alloc` draws where memory is allocated (Lap 6), `event=wall` includes waiting threads, and `event=lock` shows lock contention.
+
+```quiz
+? In a flame graph, what does a wide box near the top, with nothing above it, tell you?
+- That method was called more often than the boxes beside it
++ That method was burning CPU itself in a large share of the samples
+- That method ran last, because the top edge is the end of the run
+> Width is the share of samples, not a count of calls. Nothing above the box means the CPU was in that method itself, not in something it called.
+```
 
 ## Which tool, when
 

@@ -90,6 +90,16 @@ Three callouts take a **title on the marker's own line**:
   - **Every answer is real:** apply it to a scratch copy of the lab's solution checkpoint, run `./mvnw -q verify` (and the app, if it prints or serves something), and quote only real output. Never leave a challenge change in a checkpoint.
 - **Handouts can end with one challenge** too (before the takeaways), as a thought puzzle with an `[!ANSWER]`.
 
+### Key ideas
+
+A **Key idea** is the one sentence a student should remember from a step, placed right where the idea lands. The title
+is the punchline; the body (1 to 3 sentences) says why. Two to four per lesson. The Debrief at the end can repeat them.
+
+```markdown
+> [!KEY] Measure before you tune
+> A flag changed without a baseline is a guess. Record the number first, change one thing, and record it again.
+```
+
 ### Key takeaways ("Debrief")
 
 Every lesson ends with exactly one takeaways block, placed **just before the quiz**:
@@ -175,6 +185,11 @@ Task-list items become checkboxes that remember their state (in the browser). Ev
 ````
 
 `?` starts a question (inline Markdown is fine), `+` marks the one correct option, `-` a wrong one, `>` the explanation shown after answering. The build fails if a question has no correct answer or more than one. Wrong answers must be plausible: a misconception a real developer might hold, never a joke option.
+
+
+**Quick checks.** A quiz block with a single question renders as a **Quick check**: put one right after the action
+that teaches it (one per lab step, or one per briefing section), with three options. It keeps no score and doesn't
+count as the lesson's Pit Quiz, which still needs three or more questions at the end.
 
 ## Voice and style
 

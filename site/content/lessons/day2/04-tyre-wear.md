@@ -55,7 +55,7 @@ static final String EXPECTED_STRATEGY = "1-stop HH";
 static final double EXPECTED_MEDIAN = 5625.2238075694895;
 ```
 
-> [!TIP] Pin before you tune
+> [!KEY] Pin before you tune
 > A performance change that changes the answer isn't an optimisation, it's a different program. Before you touch a hot path, write a test that pins what it produces today. This one has already caught a mistake you'll meet in the challenges.
 
 ## Step 2: Is it the GC?
@@ -82,9 +82,22 @@ Start    GC ID Type                       Heap Before GC Heap After GC Longest P
 21:33:21     6 Young Garbage Collection         208.3 MB        5.1 MB       1.11 ms
 ```
 
-(The first 7 of 33 rows, with the `Type` column trimmed.) After the first, every collection starts with 130 to 305 MB of heap and leaves **4 to 6 MB** alive. The pauses take about **1 ms**: across all three rounds, the 33 collections paused for 32 ms in total, and the longest took 3.7 ms. That's about 1% of the run. This is the generational hypothesis from [the GC lesson](lesson:garbage-collectors) at its best: nearly everything dies young, so a young collection has almost nothing to copy.
+(The first 7 of 33 rows, with the `Type` column trimmed.) After the first, every collection starts with 130 to 305 MB of heap and leaves **4 to 6 MB** alive. The pauses take about **1 ms**: across all three rounds, the 33 collections paused for 32 ms in total, and the longest took 3.7 ms. That's about 1% of the run.
+
+This is the generational hypothesis from [the GC lesson](lesson:garbage-collectors) at its best: nearly everything dies young, so a young collection has almost nothing to copy.
+
+```quiz
+? Each collection starts with 130 to 305 MB of heap. Why does it pause for only about 1 ms?
++ A young collection copies only what's alive, and only 4 to 6 MB is
+- G1 frees the dead objects concurrently, after the pause
+- The heap is so large that G1 skips most of it
+> The cost of a young collection follows what survives, not what died. Here almost nothing survives.
+```
 
 So the collector isn't the problem, and changing collectors or heap sizes won't fix it. The time goes into *making* 3.5 KB of objects per race: allocating them, filling them in, and following pointers to read them back. The way to win is to allocate less.
+
+> [!KEY] Cheap to collect isn't cheap to create
+> The pauses were about 1% of the run, so tuning the collector can't win much. The cost is in making the objects, so allocate fewer.
 
 ## Step 3: Find what's being allocated
 
@@ -134,7 +147,17 @@ $ java -agentpath:/opt/homebrew/opt/async-profiler/lib/libasyncProfiler.dylib=st
 
 ![An async-profiler allocation flame graph of the strategy session. Under StrategyEngine.recommend, the widest frame is Double.valueOf allocating java.lang.Double; next to it, ArrayList.add calls ArrayList.grow, which calls Arrays.copyOf to allocate Object[]; on the right, a stack of java.util.stream frames.](/assets/img/screenshots/flame-strategy-alloc.png "Every frame is under StrategyEngine.recommend. Width is bytes allocated.")
 
-In an allocation flame graph, width is bytes allocated, not time, and the top frame of each tower is the class that was allocated. Read it from the bottom: everything is under `StrategyEngine.recommend`. The widest tower is `Double.valueOf` making `java.lang.Double`. Next is `ArrayList.add` → `grow` → `Arrays.copyOf` making `Object[]`. On the right is a stack of `java.util.stream` frames: the code builds a stream for every race.
+In an allocation flame graph, width is bytes allocated, not time, and the top frame of each tower is the class that was allocated.
+
+Read it from the bottom: everything is under `StrategyEngine.recommend`. The widest tower is `Double.valueOf` making `java.lang.Double`. Next is `ArrayList.add` → `grow` → `Arrays.copyOf` making `Object[]`. On the right is a stack of `java.util.stream` frames: the code builds a stream for every race.
+
+```quiz
+? In this flame graph, the `Double.valueOf` tower is the widest. What does that tell you?
++ More bytes are allocated under `Double.valueOf` than under any other frame
+- `Double.valueOf` is where the session spends most of its CPU time
+- `Double.valueOf` is called more often than any other method
+> In an allocation flame graph, width is bytes allocated. It says nothing directly about time or call counts.
+```
 
 ## Step 4: Read the code
 
@@ -182,7 +205,18 @@ It reads well, and every line of it allocates. Find each source in the profile:
 | `String key = ...` | another stream, a one-letter `String` per stint, a concatenated `String` per step of `reduce`, and the final key |
 | `.add(raceTime)` | one more `Double` per race, kept in a growing list per strategy |
 
-You measured the cost of the first row in [The Dyno](lesson:the-dyno): summing 60 boxed lap times took about 20 times longer than a `double[]` and allocated 2,360 bytes, and escape analysis couldn't remove a box that's stored in a collection. Here it happens 800,000 times a round.
+You measured the cost of the first row in [The Dyno](lesson:the-dyno): summing 60 boxed lap times took about 20 times longer than a `double[]` and allocated 2,360 bytes, and escape analysis (the JIT skipping an allocation that never leaves its method) couldn't remove a box that's stored in a collection. Here it happens 800,000 times a round.
+
+> [!KEY] Boxed collections are the usual culprit
+> A `List<Double>` costs an object per element plus a growing `Object[]`. In a loop that runs 800,000 times a round, that's most of the garbage.
+
+```quiz
+? Which line of the old loop makes the `Object[]` that grows 5 times per race?
++ `lapTimes.add(lapTime)`, as the list grows on the way to 60 lap times
+- `Compound.values()`, which copies the enum's array
+- `pitLaps.contains(lap)`, which scans the list
+> `ArrayList.add` calls `grow`, which calls `Arrays.copyOf` to make a bigger `Object[]`. `Compound.values()` allocates too, but a `Compound[]`.
+```
 
 ## Step 5: Use primitives, and allocate once
 
@@ -243,6 +277,14 @@ Then the race loop works on those arrays. Pit laps become a `boolean[]` lookup i
 
 Note the order of the random draws. The new code calls `rnd.nextInt` and `rnd.nextDouble` in exactly the same order as the old code, so the same seed gives the same 40,000 races. Change the order and every result changes, and the checksum will tell you.
 
+```quiz
+? Why must the new loop draw its random numbers in the same order as the old one?
++ So the same seed gives the same 40,000 races, and the checksum can stay the same
+- `SplittableRandom` is faster when its methods are called in a fixed order
+- It doesn't matter: the medians come out the same in any order
+> A seeded generator gives the same sequence of numbers, but each draw goes to whichever call asks next. Reorder the calls and every race changes.
+```
+
 The strategy name, such as `"2-stop SMH"`, was a `String` built for every race just to use as a map key. Instead, pack the plan into an `int`: the stop count times 81, plus the compounds as base-3 digits (3 compounds, at most 4 stints, 3⁴ = 81). That's at most 4 × 81 = 324 ids, so a plain array indexed by id replaces the `HashMap`. Build the name only when it's needed, once per strategy at the end:
 
 ```java
@@ -286,7 +328,9 @@ Last, pick the winner from the arrays. `Arrays.sort(times, 0, counts[id])` sorts
 }
 ```
 
-The tie-break compares names exactly as the old code compared map keys, so equal medians are resolved the same way. Delete the imports you no longer use (`ArrayList`, `Collections`, `HashMap`, `List`, `Map`, `Optional`) and add `java.util.Arrays`. In VS Code, **Organize Imports** ({{key:vsc-organize-imports}}) does both. In IntelliJ, {{key:optimize-imports}} removes the unused ones, and {{key:show-intentions}} on `Arrays` adds its import.
+The tie-break compares names exactly as the old code compared map keys, so equal medians are resolved the same way.
+
+Delete the imports you no longer use (`ArrayList`, `Collections`, `HashMap`, `List`, `Map`, `Optional`) and add `java.util.Arrays`. In VS Code, **Organize Imports** ({{key:vsc-organize-imports}}) does both. In IntelliJ, {{key:optimize-imports}} removes the unused ones, and {{key:show-intentions}} on `Arrays` adds its import.
 
 > [!NOTE] Why keep `Arrays.stream(lapTimes).sum()`?
 > It still builds a small stream per race, and a plain `for` loop with `+=` would be faster. But `DoubleStream.sum()` uses **compensated summation**, which keeps track of the rounding error of each addition, so it gives a slightly different (and more accurate) answer than `+=`. The pinned test would fail. You'll see exactly how in the challenges.
@@ -338,6 +382,14 @@ $ ./mvnw -q -B package
 ```
 
 All 13 tests should pass, including `StrategyEngineTest`, which proves the recommendation and its median are unchanged to the last bit.
+
+```quiz
+? What would go wrong, with no error at all, if two plans shared an id?
+- `encode` would throw an `ArrayIndexOutOfBoundsException`
+- `describe` would return `null` for one of the two plans
++ Their race times would be mixed in one array, and the medians would be wrong
+> Nothing checks that an id belongs to one plan, so a collision would just merge two strategies. That's why `everyPlanHasItsOwnId` counts 117 distinct ids.
+```
 
 ## Step 7: Back on track
 
@@ -478,7 +530,7 @@ Optional, and harder. Work on a copy of your finished lab or of `checkpoints/06-
 > > The plain loop takes about 40% less time than the compensated one (162 ms against 270 ms): it does one addition per lap, where the compensated sum does four, each depending on the one before. That's a real trade-off, and it's a product decision, not a refactoring. If the engineers agree the extra precision doesn't matter, you change the expected values in the test on purpose, in a commit that says so. What you don't do is let an optimisation change the numbers without anyone noticing. Without the pinned test, nobody would have.
 
 > [!TAKEAWAYS]
-> - **Measure allocation in bytes per operation, not just GC counts**: `ThreadMXBean.getThreadAllocatedBytes` and JMH's `-prof gc` count every byte; 2,707 MB per round was 3.5 KB per simulated race.
+> - **Measure allocation in bytes per operation, not just GC counts**: `ThreadMXBean.getThreadAllocatedBytes` counts every byte; 2,707 MB per round was 3.5 KB per simulated race.
 > - **Short-lived garbage is cheap to collect but not free to create**: here the young pauses were about 1% of the run, yet cutting the allocation 22× made the rounds about 2.8× faster.
 > - **`jfr view allocation-by-class` and `allocation-by-site` say what's allocated and by which JDK method; an allocation flame graph shows which of your methods called it.**
 > - **Boxed collections are the usual culprit**: a `List<Double>` costs an object per element plus a growing `Object[]`, and escape analysis can't remove boxes stored in a collection. Primitive arrays reused across iterations cost nothing per pass.
@@ -488,7 +540,7 @@ Optional, and harder. Work on a copy of your finished lab or of `checkpoints/06-
 ```quiz
 ? The strategy session runs 13 to 15 young GCs per round, each pausing for about 1 ms, in a round of about 800 ms. What would switching from G1 to ZGC most likely do to the round time?
 - Cut it by about half, because ZGC's pauses are shorter
-+ Very little: the pauses are about 2% of the round, and the time goes into creating and using the objects, not collecting them
++ Very little: the pauses are under 2% of the round, and the time goes into creating and using the objects, not collecting them
 - Make it slower, because ZGC can't handle short-lived objects
 > When nearly everything dies young, young collections have almost nothing to copy. The fix for allocation pressure is to allocate less, not to change the collector.
 

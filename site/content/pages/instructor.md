@@ -126,16 +126,16 @@ The times below assume a 9:00 start. Every day keeps half an hour of slack at th
 
 The capstone works best as a race with a visible leaderboard.
 
-1. **Brief for five minutes**: the rules, the checksum, the stage tests. Then let them go. Pairs work well.
-2. **Keep a leaderboard** on a whiteboard or a shared sheet: team, race time (the median of three runs), checksum. A time without `0e716c33c7408dee ✔` doesn't count.
+1. **Brief for five minutes**: the rules, the checksum, the stage tests. Then let them go. Everyone races their own car.
+2. **Keep a leaderboard** on a whiteboard or a shared sheet: name, race time (the median of three runs), checksum. A time without `0e716c33c7408dee ✔` doesn't count.
 3. **Call a "safety car" at 45 minutes**: anyone who hasn't fixed Team radio yet gets the first hint read out to the room. It's 60% of the race, and nothing else matters until it's fixed.
 4. **Watch for disqualifications.** A changed checksum usually means a stage now gives a different answer: `./mvnw test` names the stage. The usual suspects are Strategy (adding the lap times in a different order changes the total) and Live timing (a merge that isn't a maximum).
-5. **The podium**: put the top three times up, ask each team to name their biggest single win and the evidence that led to it, then walk through the debrief table at the end of the lab.
+5. **The podium**: put the top three times up, ask each of them to name their biggest single win and the evidence that led to it, then walk through the debrief table at the end of the lab.
 
 Our reference solution finishes in 0.447 to 0.472 s on the laptop the lessons were written on, against 11.010 s for the original. Students regularly get close; anyone under a second has done every stage.
 
 > [!TIP]
-> Team radio's time depends on how precisely the operating system wakes sleeping threads, so it varies between laptops and between runs (5.9 to 6.6 s on ours). Compare each team's improvement, not their raw first lap.
+> Team radio's time depends on how precisely the operating system wakes sleeping threads, so it varies between laptops and between runs (5.9 to 6.6 s on ours). Compare each student's improvement, not their raw first lap.
 
 ## Changing the course
 

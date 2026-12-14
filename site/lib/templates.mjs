@@ -255,7 +255,7 @@ export function homePage({ site, lessons, checkpoints, totals, decks = [] }) {
     <p class="hero-kicker">JVM performance tuning · ${site.days.length} days · ${totals.lessons} sessions · ${totals.labs} hands-on laps</p>
     <h1 class="hero-title"><span class="ht-the">The</span> JVM <span class="ht-roastery">Grand Prix</span></h1>
     <p class="hero-tagline">${e(site.tagline)}</p>
-    <p class="hero-lede">Tune one app all week: <b>PitWall</b>, Team HotSpot's race-telemetry system. It starts slow, leaky and allocation-happy on JDK ${e(site.jdk)}. You measure it with JFR, flame graphs and JMH, then make it fast: <b>3.4× quicker telemetry</b>, <b>a leak found in a heap dump</b>, <b>22× less garbage</b>, and a capstone race that drops from 11 s to under half a second.</p>
+    <p class="hero-lede">Tune one app all week: <b>PitWall</b>, Team HotSpot's race-telemetry system. It starts slow, leaky and allocation-happy on JDK ${e(site.jdk)}. You measure it with JFR, flame graphs and JMH, then make it fast: <b>3.5× quicker telemetry</b>, <b>a leak found in a heap dump</b>, <b>22× less garbage</b>, and a capstone race that drops from 11 s to under half a second.</p>
     <div class="hero-cta"><a class="btn btn-crema" href="/setup/">Lights out: set up <span aria-hidden="true">→</span></a><a class="btn btn-ghost" href="#menu">See the race calendar</a></div>
     <p class="resume" data-resume aria-live="polite"></p>
   </div>

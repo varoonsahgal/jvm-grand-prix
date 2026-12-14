@@ -107,7 +107,8 @@ test('callouts and quizzes wear the race-weekend labels', () => {
   assert.match(render('> [!TIP]\n> x').html, /Pit Wall Secret/);
   assert.match(render('> [!IMPORTANT]\n> x').html, /Pit Board/);
   assert.match(render('> [!TAKEAWAYS]\n> - x').html, /Debrief · Key Takeaways/);
-  assert.match(render('```quiz\n? Q\n+ A\n- B\n```').html, /Pit Quiz[\s\S]*Another lap/);
+  assert.match(render('```quiz\n? Q\n+ A\n- B\n```').html, /Quick check/);
+  assert.match(render('```quiz\n? Q\n+ A\n- B\n? R\n+ A\n- B\n? S\n+ A\n- B\n```').html, /Pit Quiz[\s\S]*Another lap/);
 });
 
 test('quizzes render questions, options and hidden explanations', () => {
@@ -157,4 +158,13 @@ test('menu paths become breadcrumbs, with Settings adapted per OS', () => {
   assert.match(html, /class="menu os-mac"><span class="menu-item">IntelliJ IDEA<\/span>/);
   assert.match(html, /class="menu os-win"><span class="menu-item">File<\/span>/);
   assert.match(html, /<span class="menu-item">Inspections<\/span>/);
+});
+
+test('a plain callout can carry a title on its marker line', () => {
+  const { html } = render('> [!NOTE] Noisy numbers\n> Run it twice.');
+  assert.match(html, /<span class="callout-label">[^<]+<\/span><span class="callout-sub">Noisy numbers<\/span>/);
+  assert.match(html, /<div class="callout-body"><p>Run it twice\.<\/p>/);
+  const plain = render('> [!NOTE]\n> Run it twice.').html;
+  assert.doesNotMatch(plain, /callout-sub/);
+  assert.match(plain, /<div class="callout-body"><p>Run it twice\.<\/p>/);
 });

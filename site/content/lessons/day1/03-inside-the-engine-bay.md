@@ -16,7 +16,7 @@ objectives:
 
 You give a service `-Xmx512m`, and the container still gets killed for using too much memory. Or the dashboard says the process uses 380 MB when the heap holds 205 MB. Neither is a bug. The heap is the biggest part of a JVM, but it's only one part, and you can't tune what you can't name.
 
-This handout opens the engine bay. In the next lab you'll look at each part of a running PitWall yourself.
+This handout opens the engine bay; in the next lab you'll look at each part of a running PitWall yourself.
 
 ## What happens when you type `java`
 
@@ -29,6 +29,14 @@ Then your code runs, in three stages that overlap all the time:
 3. **The C2 compiler** recompiles the hottest methods using those counters, with heavy optimisation: inlining, escape analysis, loop unrolling, vectorisation.
 
 That's **tiered compilation**, and it's why Java programs get faster as they run. Day 2's Lap 7 watches it happen. For now, notice that the compiled code has to live somewhere, and so do the compilers.
+
+```quiz
+? Why does a Java program get faster as it runs?
++ Hot methods move from the interpreter to C1's machine code, and the hottest to C2's
+- The JVM caches and reuses the results of methods it has already called
+- The garbage collector frees memory, so later code has more room
+> That's tiered compilation: C2 uses the counters C1 collected to optimise the code that runs most.
+```
 
 ## The memory map
 
@@ -61,6 +69,9 @@ Total: reserved=2441837KB, committed=463997KB
 
 The heap is the biggest committed area, but not the only one: the collector's own bookkeeping takes 58,946 KB, about a sixth of the heap's committed size, and 227 threads take 17,368 KB.
 
+> [!KEY] `-Xmx` limits the heap, not the process
+> Metaspace, the code cache, thread stacks, GC bookkeeping and off-heap memory all sit outside it, so a JVM always uses more than its heap.
+
 ## Reserved, committed, resident
 
 Three words describe how much memory a JVM "uses", and they're very different numbers.
@@ -69,16 +80,24 @@ Three words describe how much memory a JVM "uses", and they're very different nu
 - **Committed:** memory the operating system has promised to back. This is what NMT's `committed=` shows, and what counts towards a container's limit once it's touched.
 - **Resident (RSS):** pages that are in RAM right now. That's what `ps`, `top` and most dashboards call memory use.
 
-Thread stacks show the difference best. The garage's 227 threads reserved 463,056 KB of stack, about 2 MB each, because the default stack size on this Mac is 2 MB. Only 16,592 KB was committed, about 73 KB per thread, because a thread that's just waiting never uses more than the top of its stack.
+Thread stacks show the difference best. In NMT's `stack` line (part of the Thread category), the garage's 227 threads reserved 463,056 KB of stack, about 2 MB each, because the default stack size on this Mac is 2 MB. Only 16,592 KB was committed, about 73 KB per thread, because a thread that's just waiting never uses more than the top of its stack.
 
 The garage reported `Process RSS: 374 MB` with 205 MB of live objects on the heap. The difference isn't a leak. It's the heap's empty-but-touched space, the GC's bookkeeping, the code cache, the stacks and the class metadata.
 
-> [!IMPORTANT]
-> Size a container from the process's RSS, never from `-Xmx` alone. A JVM with `-Xmx512m` needs headroom for everything in the table above. Lap 10 shows what happens without it.
+> [!KEY] Size a container from RSS, not `-Xmx`
+> A JVM with `-Xmx512m` needs headroom for everything in the memory map above. Lap 10 shows what happens without it.
+
+```quiz
+? The garage reserved 2.4 GB in total. Does all of that count against a container's memory limit?
+- Yes: a container must allow for everything the JVM reserves
+- No: only the Java heap counts against a container's limit
++ No: reserved memory is only address space; memory counts once it's committed and touched
+> Reserved costs no RAM. Committed memory counts once it's touched, in every area, not just the heap.
+```
 
 ## What an object costs
 
-Every object on the heap starts with a **header**, then its fields, then padding up to the next multiple of 8 bytes. On a 64-bit JVM with a heap under 32 GB, the header is 12 bytes: an 8-byte **mark word** (the identity hash code, GC age and lock state) and a 4-byte compressed pointer to the object's class. References to other objects are 4 bytes too (**compressed oops**).
+Every object on the heap starts with a **header**, then its fields, then padding up to the next multiple of 8 bytes. On a 64-bit JVM the header is 12 bytes: an 8-byte **mark word** (the identity hash code, GC age and lock state) and a 4-byte compressed pointer to the object's class. With a heap under 32 GB, references to other objects are 4 bytes too (**compressed oops**); above 32 GB they grow to 8 bytes, but the header stays 12.
 
 Here's PitWall's smallest object, one split time through a sector:
 
@@ -88,7 +107,7 @@ public record SectorSplit(int car, int millis) {
 }
 ```
 
-Two `int`s are 8 bytes of data. With the 12-byte header that's 20 bytes, padded to **24**. The header and padding cost more than the data. `TelemetrySample` has four `int`s, one `long` and seven `double`s, 80 bytes of data: 12 + 80 = 92, padded to **96**.
+Two `int`s are 8 bytes of data. With the 12-byte header that's 20 bytes, padded to **24**. `TelemetrySample` has four `int`s, one `long` and seven `double`s, 80 bytes of data: 12 + 80 = 92, padded to **96**.
 
 The class histogram from the garage agrees to the byte:
 
@@ -101,6 +120,17 @@ The class histogram from the garage agrees to the byte:
 ```
 
 4,000,000 × 24 = 96,000,000, and 1,000,000 × 96 = 96,000,000. The third line is the array that holds the splits: a 16-byte array header plus 4,000,000 four-byte references.
+
+> [!KEY] A small object is mostly header and padding
+> A `SectorSplit` holds 8 bytes of data and takes 24 on the heap. To size an object, add the header to the fields and round up to a multiple of 8.
+
+```quiz
+? Why is the `SectorSplit[]` array 16,000,016 bytes, not 4,000,000 × 24?
+- The JVM stores records inside an array without their headers
++ The array holds 4-byte references to the splits, not the splits themselves
+- Arrays get compact headers even when objects don't
+> An array of objects holds references; the splits themselves are counted on their own line.
+```
 
 ## Compact object headers
 
@@ -169,7 +199,7 @@ Run the same command with JDK 27 and `UseCompactObjectHeaders` says `true`. A JD
 > [!TAKEAWAYS]
 > - **The Java heap is only one of the JVM's memory areas**: metaspace, the code cache, thread stacks, GC bookkeeping and off-heap memory all sit outside `-Xmx`, so a process always uses more than its heap.
 > - **Native Memory Tracking (`-XX:NativeMemoryTracking=summary` plus `jcmd <pid> VM.native_memory summary`) shows reserved and committed memory for every JVM area**, which is how you account for RSS above the heap size.
-> - **Reserved memory is address space, committed memory is promised by the OS, and resident memory (RSS) is in RAM now**; the garage's 227 threads reserved about 2 MB of stack each but committed only about 73 KB each.
+> - **Reserved memory is address space, committed memory is promised by the OS, and resident memory (RSS) is in RAM now**; PitWall's 227 garage threads reserved about 2 MB of stack each but committed only about 73 KB each.
 > - **An object costs a header plus its fields, padded to 8 bytes**, so a record of two `int`s takes 24 bytes with the standard 12-byte header and 16 bytes with compact object headers.
 > - **Compact object headers (`-XX:+UseCompactObjectHeaders`, a product feature in JDK 25 and the default in JDK 27) shrink every header to 8 bytes**, which cut PitWall's garage from 205 MB to 166 MB of live heap without a code change.
 > - **`-XX:+PrintFlagsFinal` shows every flag's final value and whether the JVM chose it ergonomically**, which is the quickest way to see why a JVM behaves differently on another machine or JDK.

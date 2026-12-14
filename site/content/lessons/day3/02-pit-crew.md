@@ -63,7 +63,17 @@ $ grep -h -E '^"(radio|weather|timing|fuel|tyre|camera|steward|garage)' dump1.tx
 "garage-door" #32 [41731] daemon prio=5 os_prio=31 cpu=1.21ms elapsed=11.07s
 ```
 
-Between the two dumps, 5.07 seconds passed. `tyre-blanket-heater` used **4,961 ms** of CPU in that time: a whole core, all the time. The other seven used well under a millisecond each. Now look at what the hot thread was doing in the second dump:
+Between the two dumps, 5.07 seconds passed. `tyre-blanket-heater` used **4,961 ms** of CPU in that time: a whole core, all the time. The other seven used well under a millisecond each.
+
+```quiz
+? The first dump alone shows `tyre-blanket-heater` at `cpu=5963.94ms`. What does that number tell you on its own?
+- How much CPU it used in the last second
++ How much CPU it has used since it started, not whether it's busy now
+- How long it has been waiting for a lock
+> `cpu=` is a running total. Only the difference between two dumps, here 4,961 ms in 5.07 seconds, shows a thread that's busy now.
+```
+
+Now look at what the hot thread was doing in the second dump:
 
 ```text
 "tyre-blanket-heater" #29 [42755] daemon prio=5 os_prio=31 cpu=10925.01ms elapsed=11.07s tid=0x000000099ee16000 nid=42755 runnable  [0x00000001724fe000]
@@ -199,6 +209,14 @@ var rear = Thread.ofPlatform().name("rear-crew").start(() -> {
 
 The front crew takes the jack, then the wheel gun; the rear crew takes them the other way round. Usually one crew gets both before the other starts, so the code passes a quick test. Sooner or later each crew grabs its first tool at the same moment, and both wait forever.
 
+```quiz
+? Why can code with this lock-order bug pass a quick test?
+- The JVM breaks a deadlock after a timeout, so a short test recovers
++ The deadlock needs both crews to grab their first tool at the same moment, and a short run may never hit it
+- A deadlock needs more than two threads, so two crews rarely hit one
+> A deadlock depends on timing. That's why the fix is a lock order that makes the cycle impossible, not a test that happens to pass.
+```
+
 Stop the process (Ctrl+C), then fix it the way the handout recommends: **one global lock order**. Make the rear crew take the jack first too:
 
 ```java
@@ -250,6 +268,9 @@ $ time java -jar target/pitwall.jar crew deadlock
 real	0m0.153s
 ```
 
+> [!KEY] Prevent deadlock with one lock order
+> If every thread takes the jack before the wheel gun, no cycle can form. A test with `assertTimeoutPreemptively` fails the build if one comes back.
+
 ## Step 3: Ten thousand radio checks
 
 Before the race, the pit wall radio-checks 10,000 sensors. Each check waits 20 ms for a reply and uses almost no CPU. Run **Lap 8 · Crew: radio (platform pool)**, then **Lap 8 · Crew: radio (virtual threads)**:
@@ -265,6 +286,14 @@ Work it out before you read on: 10,000 checks of 20 ms each, 100 at a time, is 1
 
 With virtual threads, all 10,000 checks wait at the same time on 11 carrier threads, and the run takes **50 ms**: one 20 ms wait plus the time to start and finish 10,000 tasks. Forty-six times faster, with fewer OS threads than the pool had.
 
+```quiz
+? Why did 10,000 checks finish in 50 ms on only 11 carrier threads?
+- Virtual threads run each check faster on the CPU
+- The JVM quietly started one OS thread per check
++ A waiting virtual thread unmounts and frees its carrier, so all 10,000 can wait at the same time
+> The work is waiting, not computing. With virtual threads the waits overlap, so the run costs one 20 ms wait plus starting and finishing the tasks.
+```
+
 Make virtual threads the default in `TeamRadio`, and keep the pool behind a flag for comparison:
 
 ```java
@@ -273,8 +302,8 @@ boolean virtual = !args.flag("platform"); // virtual threads by default since La
 
 Then change the help text in `PitCrew` to say `radio [--platform]`.
 
-> [!NOTE] Why not virtual threads everywhere?
-> Because they make *waiting* cheap, and nothing else. The contention scenario in Step 5 has eight threads that never wait for I/O: virtual threads would run them on the same CPUs, and add the cost of mounting and unmounting.
+> [!KEY] Virtual threads make waiting cheap, nothing else
+> The contention scenario in Step 5 has eight threads that never wait for I/O: virtual threads would run them on the same CPUs, and add the cost of mounting and unmounting.
 
 ## Step 4: Does `synchronized` pin?
 
@@ -296,6 +325,14 @@ $ java -jar target/pitwall.jar crew pinning
 ```
 
 18 ms: no pinning. That's JEP 491, in JDK 24 and later. On JDK 21 the same code takes more than a second, which you can prove in the first Purple Sector challenge if you have a JDK 21.
+
+```quiz
+? What does the 18 ms tell you?
+- The scheduler added extra carriers to make up for the sleeping threads
++ All 1,000 threads slept at once, so none of them pinned its carrier
+- Only 11 threads slept at a time, one per carrier
+> The output says 11 carriers. Pinned, they'd need at least 909 ms; 18 ms is little more than one 10 ms sleep, so every thread unmounted while it slept.
+```
 
 ## Step 5: Eight threads, one counter
 
@@ -358,6 +395,14 @@ jdk.jfr.internal.PlatformRecorder.periodicTask()                  1 1.74 ms 1.74
 
 (Columns narrowed.) 1,408 waits of over a millisecond in one second, all in `SectorCounter.cross()`. Two tools, one answer.
 
+```quiz
+? Why did the recording lower the `jdk.JavaMonitorEnter` threshold to 1 ms?
+- A lower threshold makes contended locks faster
++ These waits are shorter than the 20 ms default, so JFR wouldn't have recorded them
+- JFR records `synchronized` blocks only when you set a threshold
+> At the default, `contention-by-site` would have found nothing, which is easy to mistake for "no contention".
+```
+
 The fix is the one from [the handout](lesson:threads-under-pressure#shared-state-under-contention): give each thread its own cell with `LongAdder`.
 
 ```java
@@ -401,6 +446,9 @@ $ java -jar target/pitwall.jar crew contention
 ```
 
 **58 ms** (57 to 61 in five runs), about 20 times faster than the lock, and far steadier.
+
+> [!KEY] A hot counter wants `LongAdder`, not a lock
+> Seven of eight threads were queuing for one lock while one counted. With a cell per thread, there's nothing to queue for.
 
 ## Step 6: Take the flag
 
@@ -497,10 +545,10 @@ Optional, and harder.
 
 > [!TAKEAWAYS]
 > - **Two thread dumps a few seconds apart find a hot thread**: compare each thread's `cpu=`, then read the stack of the one that grew.
-> - **The JVM detects deadlocks among monitors for you**: `jcmd <pid> Thread.print` ends with "Found one Java-level deadlock" and the lines involved. One global lock order prevents them, and `assertTimeoutPreemptively` keeps them out of the build.
+> - **The JVM detects deadlocks among monitors for you**: `jcmd <pid> Thread.print` ends with "Found one Java-level deadlock" and the lines involved; one global lock order prevents them, and `assertTimeoutPreemptively` keeps them out of the build.
 > - **A fixed pool of N threads can only wait for N things at once**: 10,000 checks of 20 ms took 2,337 ms on 100 platform threads and 50 ms on virtual threads.
 > - **On JDK 24 and later, blocking inside `synchronized` doesn't pin a virtual thread**; predict the pinned and unpinned times before you measure, and lower JFR's threshold when you look for short pins.
-> - **A contended lock shows up as many `BLOCKED` threads waiting on one object, and in JFR's `contention-by-site`.**
+> - **A contended lock shows up as many `BLOCKED` threads waiting on one object**, and in JFR's `contention-by-site` once you lower the `jdk.JavaMonitorEnter` threshold.
 > - **For a counter that many threads update, `LongAdder` beats both `synchronized` and `AtomicLong`**, here by about 20 times.
 
 ```quiz

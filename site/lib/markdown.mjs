@@ -1,6 +1,6 @@
 // Markdown → HTML for the JVM Grand Prix site.
 // Extensions: race-control callouts (GitHub alert syntax), captioned figures, interactive task lists,
-// titled + highlighted code blocks, Java-aware diff blocks, "Pit Quiz" quizzes,
+// titled + highlighted code blocks, Java-aware diff blocks, quick checks and "Pit Quiz" quizzes,
 // {{key:…}} / {{menu:…}} IntelliJ chips, and lesson:/page:/repo: links.
 import MarkdownIt from 'markdown-it';
 import anchor from 'markdown-it-anchor';
@@ -15,11 +15,12 @@ export const CALLOUTS = {
   CAUTION: { label: 'Red Flag: wait for the instructor', icon: '🚩', cls: 'caution' },
   TAKEAWAYS: { label: 'Debrief · Key Takeaways', icon: '🏁', cls: 'takeaways' },
   // Titled callouts: the rest of the marker's line is the title ("> [!HINT] Where does the garbage come from?").
+  KEY: { label: 'Key idea', icon: '🔑', cls: 'key' },
   HINT: { label: 'Team radio', icon: '📻', cls: 'hint', fold: true },
   ANSWER: { label: 'Reference lap', icon: '🏁', cls: 'answer', fold: true },
   CHALLENGE: { label: 'Purple Sector', icon: '🟣', cls: 'challenge' },
 };
-const TITLED = new Set(['HINT', 'ANSWER', 'CHALLENGE']);
+const TITLED = new Set(['KEY', 'HINT', 'ANSWER', 'CHALLENGE']);
 
 const LANG_ALIASES = { yml: 'yaml', console: 'bash', shell: 'bash', sh: 'bash', zsh: 'bash', ps: 'powershell', pwsh: 'powershell', cmd: 'dos', text: 'plaintext', txt: 'plaintext' };
 const LANG_LABELS = { java: 'Java', xml: 'XML', bash: 'Terminal', console: 'Terminal', powershell: 'PowerShell', dos: 'Command Prompt', diff: 'Diff', json: 'JSON', plaintext: 'Text', text: 'Output', yaml: 'YAML', yml: 'YAML', properties: 'Properties', http: 'HTTP', sql: 'SQL', html: 'HTML', javascript: 'JavaScript', js: 'JavaScript', css: 'CSS' };
@@ -179,8 +180,14 @@ function renderQuiz(md, content, env) {
       `<div class="quiz-opts">${opts}</div>` +
       `<div class="quiz-explain" hidden><span class="quiz-verdict"></span> ${md.renderInline(qq.explain.join(' '))}</div></li>`;
   }).join('');
-  return `<section class="quiz" aria-label="Quick check quiz">` +
-    `<header class="quiz-head"><span class="quiz-badge" aria-hidden="true">🏁</span><div><strong>Pit Quiz</strong><small>Quick check · ${questions.length} question${questions.length === 1 ? '' : 's'}</small></div>` +
+  // One question: an in-flow quick check right after the step that teaches it. Several: the end-of-lesson Pit Quiz.
+  if (questions.length === 1) {
+    return `<section class="quiz quiz-quick" aria-label="Quick check">` +
+      `<header class="quiz-head"><span class="quiz-badge" aria-hidden="true">🟢</span><div><strong>Quick check</strong></div>` +
+      `<span class="quiz-score" aria-live="polite"></span></header><ol class="quiz-list">${items}</ol></section>`;
+  }
+  return `<section class="quiz" aria-label="Pit Quiz">` +
+    `<header class="quiz-head"><span class="quiz-badge" aria-hidden="true">🏁</span><div><strong>Pit Quiz</strong><small>${questions.length} questions</small></div>` +
     `<span class="quiz-score" aria-live="polite"></span></header><ol class="quiz-list">${items}</ol>` +
     `<footer class="quiz-foot"><button type="button" class="quiz-reset">↺ Another lap</button></footer></section>`;
 }
@@ -197,9 +204,11 @@ function calloutsPlugin(md) {
       if (!m) continue;
       const kind = m[1].toUpperCase();
       inline.content = inline.content.slice(m[0].length);
-      if (!TITLED.has(kind)) inline.content = inline.content.replace(/^\n/, '');
       tokens[i].meta = { callout: kind };
-      if (TITLED.has(kind)) {
+      // Any text after the marker on its own line is a title: required for a challenge, optional elsewhere
+      // ("> [!NOTE] Noisy numbers"). GitHub's alert syntax keeps the marker alone, so this never eats body text.
+      if (!TITLED.has(kind) && inline.content.startsWith('\n')) inline.content = inline.content.slice(1);
+      else {
         // the rest of the first line is the title; the paragraph keeps any following lines
         const nl = inline.content.indexOf('\n');
         const title = (nl === -1 ? inline.content : inline.content.slice(0, nl)).trim();
@@ -243,7 +252,11 @@ function calloutsPlugin(md) {
       return `<section class="callout callout-challenge" id="double-shot-${n}"><div class="callout-title">${icon}<span class="callout-label">${info.label} ${n}</span>${sub}` +
         `<label class="dbl-done"><input type="checkbox" data-challenge="${n}"><span>Sector done</span></label></div><div class="callout-body">`;
     }
-    return `<aside class="callout callout-${info.cls}"><div class="callout-title">${icon}${info.label}</div><div class="callout-body">`;
+    if (c === 'KEY') {
+      return `<aside class="callout callout-key"><div class="callout-title">${icon}<span class="callout-label">${info.label}</span>${sub}</div><div class="callout-body">`;
+    }
+    const label = sub ? `<span class="callout-label">${info.label}</span>${sub}` : info.label;
+    return `<aside class="callout callout-${info.cls}"><div class="callout-title">${icon}${label}</div><div class="callout-body">`;
   };
   md.renderer.rules.blockquote_close = (tokens, idx, opts, env, self) => {
     const c = tokens[idx].meta && tokens[idx].meta.callout;

@@ -64,7 +64,8 @@ $ ./mvnw -B package
 
 (Trimmed to the test lines.) `package` compiles the code, runs the six tests and writes `target/pitwall.jar`. On Windows use `mvnw.cmd` in Command Prompt or `.\mvnw` in PowerShell.
 
-Those six tests guard the results, not the speed. `RaceResultTest` checks the race result against numbers from the original slow-but-correct code, and `StrategyEngineTest` does the same for the strategy simulator. Whatever you change this week, they must stay green.
+> [!KEY] The tests guard the results, not the speed
+> `RaceResultTest` checks the race result against numbers from the original slow-but-correct code, and `StrategyEngineTest` does the same for the strategy simulator. Whatever you change this week, they must stay green.
 
 ## Step 3: Run a session from the terminal
 
@@ -98,7 +99,18 @@ JVM flags go **before** `-jar`, and session options go **after** the session nam
 $ java -Xmx512m -jar target/pitwall.jar race --laps 10
 ```
 
-The banner now says `max heap 512 MB`, and the race covers 100,000 lines instead of 600,000 (and prints a different checksum, because it's a different race). If a flag ends up after `-jar target/pitwall.jar`, the JVM never sees it. It's handed to PitWall as an ordinary argument, and PitWall answers `Unknown session: -Xmx512m`.
+The banner now says `max heap 512 MB`, the race covers 100,000 lines instead of 600,000, and the checksum changes.
+
+> [!KEY] JVM flags before `-jar`, session options after
+> If a flag ends up after `-jar target/pitwall.jar`, the JVM never sees it. It's handed to PitWall as an ordinary argument, and PitWall answers `Unknown session: -Xmx512m`.
+
+```quiz
+? The 10-lap race prints a different checksum from the 60-lap race. Is that a bug?
+- Yes: the checksum must be the same on every run, whatever the options
++ No: it's a different race, 100,000 lines instead of 600,000
+- Yes: the smaller heap changed the race's results
+> The checksum covers the race's results, and `--laps 10` is a different race. Run the same race and you get the same checksum on every machine.
+```
 
 ## Step 4: Run it in VS Code
 
@@ -111,6 +123,14 @@ Open the **Run and Debug** view ({{key:vsc-run-view}}) and open the configuratio
 Pick **Lap 2 · Race (JFR recording)** and press the green arrow (or {{key:vsc-run}} to run without the debugger). The output appears in the integrated terminal:
 
 ![VS Code with LapTimer.java open and the race output in the terminal: 5 sessions in 3,837 ms, checksum 3209155712bf0a69](/assets/img/screenshots/vscode-lap2.png "The same race from VS Code: a little slower than the terminal run, and the same checksum.")
+
+```quiz
+? The race took 3,714 ms in the terminal and 3,837 ms from VS Code, with the same checksum. What should you take from that?
++ Compare timings only with runs started the same way
+- The IDE adds a fixed delay, so subtract it from every IDE timing
+- VS Code built a different version of the code, so its result can't be trusted
+> The checksum shows both runs computed the same race, so the launcher alone changed the time. A baseline only compares with runs started the same way.
+```
 
 The configurations live in `.vscode/launch.json`. JVM flags go in `vmArgs`, and the session name and its options go in `args`:
 
@@ -160,6 +180,14 @@ In IntelliJ, JVM flags go in the run configuration's **VM options** field and th
 
 The **Lap 2** configuration you just ran also recorded what the JVM did, because its flags include `-XX:StartFlightRecording`. Look in the `starter` folder: there's a new file, `lap2.jfr`. You'll open it in Lap 2.
 
+```quiz
+? What wrote `lap2.jfr`?
+- PitWall's race session, which records itself on every run
+- VS Code or IntelliJ, which records every run it starts
++ The JVM, because the configuration's JVM flags include `-XX:StartFlightRecording`
+> The recording comes from a JVM flag, not from PitWall or the IDE. The terminal run in Step 3 had no such flag, so it left no file.
+```
+
 Recordings, heap dumps and logs from the labs are ignored by Git (see `.gitignore`), so they never end up in a commit. Delete them whenever you like.
 
 ## ✅ Done when
@@ -179,20 +207,20 @@ Recordings, heap dumps and logs from the labs are ignored by Git (see `.gitignor
 
 ```quiz
 ? In VS Code, you want the race session to run with a 512 MB heap. Where does `-Xmx512m` go?
-- In `"args"`, next to `race`
 + In `"vmArgs"` in that configuration in `.vscode/launch.json`
+- In `"args"`, next to `race`
 - In `.vscode/settings.json`, under `java.jdt.ls.vmargs`
 > `vmArgs` is passed to the JVM that runs PitWall. `args` goes to `main`. `java.jdt.ls.vmargs` configures the Java language server that powers the editor, not your program.
 
 ? You run `java -jar target/pitwall.jar -Xmx512m race`. What happens to `-Xmx512m`?
 - The JVM applies it, because JVM flags can go anywhere on the line
-+ The JVM never sees it: everything after the jar's name is passed to PitWall's `main` as an argument
 - `java` refuses to start because the flag is in the wrong place
++ The JVM never sees it: everything after the jar's name is passed to PitWall's `main` as an argument
 > The `java` launcher reads its own options up to `-jar <file>`; the rest belongs to the program. PitWall then tries to treat `-Xmx512m` as a session name.
 
 ? IntelliJ's build fails with "Cannot compile module 'pitwall' configured for JVM target 25". What's the fix?
-- Lower the `maven.compiler.release` in `pom.xml` to the JDK IntelliJ found
 + Set the project SDK to a JDK 25 in Project Structure
+- Lower the `maven.compiler.release` in `pom.xml` to the JDK IntelliJ found
 - Delete the `.idea` folder and let IntelliJ build with Maven instead
 > The code uses Java 25 and targets it, so the compiler must be JDK 25 or newer. Lowering the release would break the code, not fix the setup.
 

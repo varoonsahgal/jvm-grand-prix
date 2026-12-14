@@ -16,7 +16,7 @@ start: grandprix
 solution: checkpoints/99-grand-prix
 ---
 
-Race day. `grandprix` is the software for one race weekend, and it uses everything from the last three days. It reads the cars' radio feed, keeps live timing, simulates pit strategies, archives every lap, radio-checks every sensor and writes the race report. It takes 11 seconds. The race director wants it under one.
+Race day. `grandprix`, the software for one race weekend, takes 11 seconds, and the race director wants it under one. It reads the cars' radio feed, keeps live timing, simulates pit strategies, archives every lap, radio-checks every sensor and writes the race report, using everything from the last three days.
 
 There are **seven planted problems**: one in each of the six stages, and one in the file of JVM flags. Every one of them is something you've already diagnosed this week. Nobody will tell you where they are; the stopwatch and the telemetry will.
 
@@ -24,7 +24,7 @@ There are **seven planted problems**: one in each of the six stages, and one in 
 > 1. **The result must not change.** Every run prints a checksum. If it changes, the car is disqualified. `StageResultsTest` checks each stage on its own, so run `./mvnw test` after every change, and it'll tell you which stage broke.
 > 2. **The race distance is fixed.** Don't change the numbers `RaceWeekend.main` passes to the stages: 20 cars, 40 laps, 400 samples a lap, 20,000 strategy simulations and 4,000 radio checks.
 > 3. **Everything else is yours**: the code of the six stages and the flags in `race.jvmopts`.
-> 4. Work alone or in pairs. Your instructor keeps a leaderboard of race times with a valid checksum.
+> 4. Work on your own. Your instructor keeps a leaderboard of race times with a valid checksum.
 
 Open the `grandprix` folder in your IDE as its own project, and open its terminal ({{key:terminal}} in IntelliJ IDEA, {{key:vsc-terminal}} in VS Code). You'll run the race from the terminal, because the flags file is part of the race.
 
@@ -73,9 +73,20 @@ Every run adds a line to `laps.csv`, so the last line of the output always compa
 | 3 Strategy | 337 ms | 3% |
 | 6 Race report | 258 ms | 2% |
 
-This is **Amdahl's law** in a table. If you made every stage except Team radio take no time at all, the race would still take 6.6 seconds. Fix only Team radio, and the race should take about 4.5 seconds. So the order of work is set by the stopwatch, not by whichever code looks the worst: **fix the most expensive stage, measure again, repeat**.
+This is **Amdahl's law** in a table: the part you don't speed up limits the whole. If you made every stage except Team radio take no time at all, the race would still take 6.6 seconds. Fix only Team radio, and the race should take about 4.5 seconds. So the order of work is set by the stopwatch, not by whichever code looks the worst: **fix the most expensive stage, measure again, repeat**.
+
+```quiz
+? Once Team radio is fixed, which stage should you work on next?
+- Ingest, because it runs first and every later stage waits for it
++ Archive, because at 2,231 ms it's the most expensive stage left
+- Live timing, because it uses threads, like Team radio
+> Measure again and take the biggest number. Each stage's time is already its own, so running first doesn't make Ingest count for more.
+```
 
 Before you profile, do some arithmetic. Team radio makes 4,000 checks, each one waits 10 ms for an answer, and the stage runs them on 8 threads: 4,000 × 10 ms ÷ 8 = **5 seconds of waiting**, at least. A CPU profiler won't show you any of it, because a sleeping thread isn't on a CPU.
+
+> [!KEY] Do the arithmetic before you profile
+> A CPU profiler can't see waiting. Checks × wait ÷ threads gives the least time the waiting can take.
 
 ## Step 3: One recording, four views
 
@@ -155,8 +166,16 @@ $ grep 'Pause Full' gc.log | head -3
 
 Sixteen full collections, all of them requested by the code with `System.gc()`, took 294 ms between them; the 251 young collections took 80 ms. The second and third ones freed nothing at all.
 
-> [!TIP] An empty view isn't a clean bill of health
-> "No events found" means no event crossed the recording's threshold. In the `profile` settings, a `jdk.JavaMonitorEnter` event is recorded only if a thread waits at least 10 ms for a lock (20 ms in `default`). Lap 8 showed how to lower it. Eight threads that each wait a few microseconds, hundreds of thousands of times, never cross 10 ms once.
+```quiz
+? The GC log shows 16 `Pause Full (System.gc())`, and the second and third freed nothing. What does that tell you?
+- The heap is too small for the live data
+- Young collections are failing, so the JVM falls back to full ones
++ The code asks for full collections that the JVM doesn't need
+> The cause in brackets is `System.gc()`, a call in the code, not a heap under pressure. A collection that frees nothing wasn't needed.
+```
+
+> [!KEY] An empty view isn't a clean bill of health
+> "No events found" means no event crossed the recording's threshold: in the `profile` settings, a `jdk.JavaMonitorEnter` event is recorded only if a thread waits at least 10 ms for a lock (20 ms in `default`). Eight threads that each wait a few microseconds, hundreds of thousands of times, never cross 10 ms once. Lap 8 showed how to lower the threshold.
 
 Before you change any code, fill in a race engineer's board: for each stage, the evidence you have, your suspect, and the lap where you learned to deal with it. Then compare your board with the hints below.
 
@@ -353,7 +372,17 @@ Leave the flags until the code is fixed, then test them the same way as code: on
 | None (the JVM's own choice: G1, a quarter of RAM, tiered JIT) | 8.958 s | 0.432 s |
 | `-Xmx1g -XX:+UseParallelGC` | 9.325 s | 0.447 to 0.472 s |
 
-On the original code, the best flags made the race about 1.2 times faster; the code changes made it more than 20 times faster. And flags that suit the fixed car didn't suit the broken one: with `-Xmx1g -XX:+UseParallelGC`, Archive took 1,347 ms, against 788 ms with no flags. We checked the obvious suspect, its 16 `System.gc()` calls, in a separate run with a GC log: their pauses added up to 120 ms with Parallel and 110 ms with G1, nowhere near the difference. A flag can change a program's speed in ways you won't predict, so measure flags on the code you have, after you've fixed it.
+On the original code, the best flags made the race about 1.2 times faster; the code changes made it more than 20 times faster.
+
+A flag can change a program's speed in ways you won't predict. Flags that suit the fixed car didn't suit the broken one: with `-Xmx1g -XX:+UseParallelGC`, Archive took 1,347 ms, against 788 ms with no flags. We checked the obvious suspect, its 16 `System.gc()` calls, in a separate run with a GC log: their pauses added up to 120 ms with Parallel and 110 ms with G1, nowhere near the difference. So measure flags on the code you have, after you've fixed it.
+
+```quiz
+? With `-Xmx1g -XX:+UseParallelGC`, the original Archive took 1,347 ms, against 788 ms with no flags. What should you take from that?
+- Parallel GC is slower than G1 for every program
+- The 16 `System.gc()` calls explain the difference
++ A flag's effect depends on the code it runs, so measure flags after the code is fixed
+> The `System.gc()` pauses added up to only 110 to 120 ms, nowhere near the difference. The same flags behave differently on different code.
+```
 
 ## Step 5: Parc fermé
 
@@ -394,12 +423,15 @@ Its next two runs took 0.472 s and 0.447 s. Here's the whole debrief:
 | Flags | | | C1 only, a small heap, Serial GC | Laps 4, 7 |
 | **Race** | **11.010 s** | **0.467 s** | | **About 24 times faster** |
 
+> [!KEY] The code made it fast, not the flags
+> Flags alone made the original race about 1.2 times faster; fixing the code made it more than 20 times faster. Fix the code first, then measure the flags.
+
 ## ✅ Done when
 
-- Your race prints `checksum 0e716c33c7408dee ✔`, and `./mvnw -q -B package` passes all six tests.
-- Your race time is under 1 second. Ours was 0.447 to 0.472 s.
-- For each change you made, you can name the evidence that led you to it: a stage time, a JFR view, a GC log line or a lock count.
-- Every flag left in `race.jvmopts` is one you measured and can explain.
+- [ ] Your race prints `checksum 0e716c33c7408dee ✔`, and `./mvnw -q -B package` passes all six tests.
+- [ ] Your race time is under 1 second. Ours was 0.447 to 0.472 s.
+- [ ] For each change you made, you can name the evidence that led you to it: a stage time, a JFR view, a GC log line or a lock count.
+- [ ] Every flag left in `race.jvmopts` is one you measured and can explain.
 
 ## 🟣 Purple Sector challenges
 
@@ -454,7 +486,7 @@ Its next two runs took 0.472 s and 0.447 s. Here's the whole debrief:
 
 > [!TAKEAWAYS]
 > - **Fix the most expensive stage first, then measure again**: one stage was 60% of the race, and no amount of work on the others could have made up for it.
-> - **A CPU profile only shows time on the CPU.** Waiting (sleeps, I/O, locks held for microseconds) needs arithmetic, lock events with a lower threshold, or a thread dump.
+> - **A CPU profile only shows time on the CPU**, so waiting (sleeps, I/O, locks held for microseconds) needs arithmetic, lock events with a lower threshold, or a thread dump.
 > - **Every planted problem was a pattern you'd already seen**: work that's mostly waiting on a small pool, a key without `equals`, a scan inside a loop, a regex per line, a shared lock, boxing, `+=` on a `String`.
 > - **The checksum and the stage tests are what make optimising safe**: an optimisation that changes the answer is a bug, and a test tells you which stage broke.
 > - **Fix the code first and the flags last**: flags made the original 1.2 times faster, the code made it more than 20 times faster, and only one flag still mattered afterwards.

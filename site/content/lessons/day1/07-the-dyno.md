@@ -117,8 +117,16 @@ ParseBench.split                                avgt    5   361.348 ±  421.915 
 
 An error bigger than the score means the run tells you nothing. Close other programs and run it again.
 
-> [!IMPORTANT]
-> JMH ends every run with a reminder that begins "REMEMBER: The numbers below are just data." It means it. A benchmark tells you how fast this code was in this harness on this machine; the profile of the real application tells you whether it matters.
+```quiz
+? `ParseBench.indexOf` scored `38.099 ± 0.969 ns/op`. What does the `± 0.969` tell you?
+- Single calls varied by 0.969 ns either side of the average
++ It's the margin of a 99.9% confidence interval, small next to the score, so the run was steady
+- Results differ by 0.969 ns from one machine to another
+> The error describes the average, not single calls. Compare `precompiledRegex`, whose error is two thirds of its score.
+```
+
+> [!KEY] A benchmark is data, not a verdict
+> JMH ends every run with a reminder that begins "REMEMBER: The numbers below are just data." A benchmark tells you how fast this code was in this harness on this machine; the profile of the real application tells you whether it matters.
 
 ## Step 4: Count the bytes
 
@@ -134,6 +142,14 @@ ParseBench.split:gc.alloc.rate.norm             avgt    5  1552.003 ±    0.003 
 ```
 
 (Trimmed to the `gc.alloc.rate.norm` lines, which are the bytes allocated per call.) Notice that the bytes per operation are exact even when the timings are noisy: allocation doesn't depend on how busy the machine is. `regexEveryTime` allocates 1,872 bytes to read one number, and Lap 2's starter parser compiled a regex like that three million times per race.
+
+```quiz
+? The timings were noisy, yet every `gc.alloc.rate.norm` error is about `± 0.001`. Why are the bytes so steady?
++ The bytes a call allocates depend on the code, not on how busy the machine is
+- `-prof gc` turns the garbage collector off while it measures
+- JMH repeats the allocation measurement until the error is small
+> The same call creates the same objects every time, so bytes per operation compare reliably even on a busy laptop.
+```
 
 ## Step 5: Catch the liars
 
@@ -186,12 +202,20 @@ Three square roots and a division can't take 0.3 ns: that's about one CPU clock 
 
 The honest benchmarks read their inputs from non-final fields and hand the result to JMH, by returning it or by passing it to a `Blackhole`, which JMH guarantees the JIT can't see through. Both report about 2 ns.
 
-> [!TIP]
+> [!KEY] Sub-nanosecond real work means a lying benchmark
 > When a benchmark reports well under a nanosecond for real work, assume it's lying until you've checked the inputs come from `@State` fields and the result is returned or consumed.
+
+```quiz
+? `constantFolded` already returns its result, yet it measured nothing. What makes it honest?
+- Pass the result to a `Blackhole` instead of returning it
+- Add more warm-up iterations, so the JIT finishes compiling first
++ Read `age` and `temp` from the benchmark's non-final fields instead of passing literals
+> Returning the result already stops dead-code elimination. The literals are the problem: they let the JIT work out `wear(17, 104.5)` once, while compiling.
+```
 
 ## Step 6: What boxing costs
 
-Lap 6 will fight PitWall's boxing, so measure it first. `BoxingBench` sums 60 lap times three ways: a `List<Double>` with a loop, the same list with a stream, and a plain `double[]`:
+Lap 6 will fight PitWall's boxing, so measure it first. `BoxingBench` sums 60 lap times three ways: boxed into a new `List<Double>` and summed with a loop, the same list summed with a stream, and a plain `double[]`:
 
 ```console
 $ java -jar target/benchmarks.jar BoxingBench -prof gc
@@ -205,6 +229,17 @@ BoxingBench.stream:gc.alloc.rate.norm              60  avgt    5  2640.003 ±   
 ```
 
 (Trimmed. The `60` column is the benchmark's `@Param`, the number of laps.) The primitive array is about 20 times faster than the list and allocates nothing. The list version allocates 2,360 bytes per call: a 16-byte `Double` object for every lap, plus the list's backing array, copied each time it grows. The stream adds its pipeline objects on top.
+
+> [!KEY] Every boxed `Double` is a heap object
+> Summing 60 lap times from a `List<Double>` allocated 2,360 bytes per call and ran about 20 times slower than a `double[]`. In a hot loop, primitives win on both counts.
+
+```quiz
+? Where do most of `listOfDouble`'s 2,360 bytes per call come from?
+- Unboxing each `Double` back to a `double` for the sum
++ A 16-byte `Double` for each of the 60 laps, plus the list's backing array as it grows
+- The for-each loop, which creates a new iterator for every lap
+> Boxing a `double` makes a new `Double` object, one per lap, and the list's array is copied each time it grows. The `double[]` version allocates nothing.
+```
 
 ## Step 7: A preview of Day 2
 

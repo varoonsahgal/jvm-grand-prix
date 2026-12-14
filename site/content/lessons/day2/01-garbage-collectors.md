@@ -23,17 +23,30 @@ Almost every object a Java program creates becomes garbage almost immediately: t
 So the heap is split into generations:
 
 - New objects go into the **young generation**, into an area called **eden**.
-- When eden fills up, a **young collection** copies the few live objects out, into a **survivor** space, and treats the rest of eden as empty. Its cost depends on how much is *alive*, not on how much garbage there is, which is why young collections are cheap when most objects die young.
+- When eden fills up, a **young collection** copies the few live objects out, into a **survivor** space, and treats the rest of eden as empty. Its cost depends on how much is *alive*, not on how much garbage there is.
 - An object that survives enough young collections is **promoted** to the **old generation**, which is collected less often and by more expensive means.
+
+> [!KEY] Young collections pay for survivors, not garbage
+> A young collection copies the few live objects out of eden and never touches the dead ones, so short-lived garbage is cheap.
 
 ## Stop the world, or work alongside
 
-Some GC work needs the application to stand still, because the collector moves objects and updates every reference to them. That's a **stop-the-world pause**: every application thread is brought to a **safepoint** and stopped until the collector is done.
+Some GC work needs the application to stand still, because the collector moves objects and updates every reference to them. That's a **stop-the-world pause**: every application thread is brought to a **safepoint** (a point where the JVM can safely stop it) and stopped until the collector is done.
 
-Other work can run **concurrently**, on GC threads, while the application keeps running: marking which objects are alive, for example, and in some collectors even moving them. Concurrent work shortens pauses, but it isn't free. It uses CPU your application could have used, it needs extra bookkeeping on every reference read or write (**barriers**), and it needs headroom in the heap, because the application keeps allocating while the collector is still working.
+Other work can run **concurrently**, on GC threads, while the application keeps running: marking which objects are alive, for example, and in some collectors even moving them.
 
-> [!IMPORTANT]
-> Pause time and throughput pull against each other. A collector that does more work concurrently pauses less but usually completes less application work per CPU second. "Best GC" only means something once you've said which kind of fast you need.
+Concurrent work shortens pauses, but it isn't free. It uses CPU your application could have used, it needs extra bookkeeping on every reference read or write (**barriers**), and it needs headroom in the heap, because the application keeps allocating while the collector is still working.
+
+> [!KEY] Short pauses and high throughput pull apart
+> A collector that does more work concurrently pauses less but usually completes less application work per CPU second. "Best GC" only means something once you've said which kind of fast you need.
+
+```quiz
+? A collector does more of its work concurrently. What should you expect?
++ Shorter pauses, paid for with CPU, barriers and extra heap headroom
+- Shorter pauses and more throughput, since the application never waits
+- The same pauses: every collector stops the world for the same work
+> The work still happens: it takes CPU from your threads, adds barriers, and needs free heap while the application keeps allocating.
+```
 
 ## The five collectors
 
@@ -80,6 +93,14 @@ If you ever see **Pause Full**, G1 ran out of room and fell back to compacting t
 > [!TIP]
 > `-Xlog:gc` gives one line per collection, which is enough for most questions. `-Xlog:gc*` adds every phase and is very detailed. In production, write the log to rotating files: `-Xlog:gc*:file=gc.log:time,uptime,level,tags:filecount=5,filesize=20m`.
 
+```quiz
+? In the log above, what did GC(7), a `Pause Young (Mixed)`, collect?
++ The young generation plus the old regions with the most garbage
+- The whole heap, because the old generation had filled up
+- Only old regions: young regions wait for the next `Normal` pause
+> A mixed pause is a young collection plus the old regions that marking found fullest of garbage: the "Garbage-First" in G1's name.
+```
+
 ## ZGC and Shenandoah
 
 **ZGC** and **Shenandoah** move objects *while the application is running*. Every time the application loads a reference from the heap, a small **load barrier** checks whether the object has moved and fixes the reference if it has. That's how they keep pauses below a millisecond (ZGC) or a few milliseconds (Shenandoah) whatever the heap size, even with hundreds of gigabytes.
@@ -90,11 +111,22 @@ The price is paid elsewhere:
 - **Barriers:** every reference load does a little extra work, which costs a few percent of throughput.
 - **Headroom:** if the application allocates faster than the collector can free memory, it has to wait for the collector. ZGC logs this as an **allocation stall**, and to the application it looks exactly like a pause. Concurrent collectors need more free heap than stop-the-world ones.
 
+```quiz
+? A ZGC service on a small heap logs allocation stalls. What is going on?
+- ZGC stopped the world to move objects, as G1 does
+- The load barriers are slowing every reference load down
++ The application allocates faster than ZGC frees memory, so its threads wait
+> Short pauses need heap headroom. Without it, threads wait for the collector, which looks just like a pause.
+```
+
 ## Who picks the collector
 
 If you don't choose, the JVM's **ergonomics** do. JDK 25 picks **G1** on a "server-class" machine (at least 2 CPUs and about 2 GB of memory) and **Serial** on anything smaller. That's why a service in a small container can suddenly behave very differently from the same service on a laptop: in Lap 10 you'll see a 1-CPU, 1 GB container get Serial on JDK 25.
 
-JDK 27 changed that rule. G1 has become efficient enough on small machines that it's now the default everywhere (JEP 523), and the same container gets G1. It's another reason to read the banner, or `-Xlog:gc`'s first line, after every JDK upgrade.
+JDK 27 changed that rule. G1 has become efficient enough on small machines that it's now the default everywhere (JEP 523), and the same container gets G1.
+
+> [!KEY] Check which collector you got after every upgrade
+> The same image can get a different collector on another machine or JDK. Read the banner, or `-Xlog:gc`'s first line (`Using …`).
 
 The heap's size comes from ergonomics too: by default the maximum is 25% of the machine's or container's memory (`-XX:MaxRAMPercentage=25`) and the initial size a small fraction of it. Set `-Xmx` (or `-XX:MaxRAMPercentage` in containers) yourself for anything that matters.
 
@@ -123,8 +155,8 @@ Whatever you pick, measure it under realistic load, with percentiles, on a machi
 ```quiz
 ? Why is a young collection cheap when almost every new object is already garbage?
 - The collector frees each dead object one by one, and freeing is fast
-+ It copies only the live objects out of eden and then treats the whole of eden as free, so its cost depends on what survives
 - Young collections run concurrently, so they don't cost the application anything
++ It copies only the live objects out of eden and then treats the whole of eden as free, so its cost depends on what survives
 > A copying collection never touches dead objects. If 2% of eden is alive, it copies 2% and is done.
 
 ? A service's p99 latency must stay under 10 ms, the heap is 40 GB, and the machine has spare cores. Which collector should you try first?
@@ -140,8 +172,8 @@ Whatever you pick, measure it under realistic load, with percentiles, on a machi
 > Full collections are G1's last resort. Freeing only a few megabytes means nearly everything is still alive. Lap 5 is about finding out why.
 
 ? The same service image runs on JDK 25 and JDK 27 in a 1-CPU, 1 GB container, with no GC flags. What changes?
-- Nothing: the collector depends only on the heap size
 + JDK 25 picks Serial, because the container isn't a "server-class" machine; JDK 27 picks G1, which is now the default everywhere
+- Nothing: the collector depends only on the heap size
 - JDK 27 picks ZGC, because it's the newest collector
 > JEP 523 made G1 the default in every environment in JDK 27. Check the first line of `-Xlog:gc` (`Using …`) after any upgrade.
 ```

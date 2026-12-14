@@ -77,13 +77,17 @@ The columns are: milliseconds since the JVM started, a compilation id, flags, th
 
 `stint` is the loop that calls `grip()`, 50,000 times per call. It's called only once per lap of the session, so by call count it's barely warm, yet its loop is the hottest code in the program. Waiting for the next call to use compiled code wouldn't help: the current call would run its 50,000 iterations in the interpreter.
 
-So the JIT compiles the loop **while it's running** and jumps into the compiled code in the middle of the loop. That's **on-stack replacement (OSR)**, marked `%` in the output. `@ 5` is the bytecode index where the loop starts, the point at which execution switches over. Follow `stint` through the last six lines: a level 3 OSR compilation (224), a normal level 3 compilation for the next call (225), a level 4 OSR compilation (228), which retires the level 3 one (`OSR invalidation of lower level`), and finally a normal level 4 compilation (232), which retires 225.
+So the JIT compiles the loop **while it's running** and jumps into the compiled code in the middle of the loop. That's **on-stack replacement (OSR)**, marked `%` in the output. `@ 5` is the bytecode index where the loop starts, the point at which execution switches over.
+
+Follow `stint` through the last six lines: a level 3 OSR compilation (224), a normal level 3 compilation for the next call (225), a level 4 OSR compilation (228), which retires the level 3 one (`OSR invalidation of lower level`), and finally a normal level 4 compilation (232), which retires 225.
 
 OSR is why a long loop in `main` still gets fast. It's also why benchmarks that time one long loop are misleading: they measure OSR code, which is compiled a little differently from what a normal call would get. That's one of the many things JMH handles for you.
 
 ## Inlining, the optimisation that unlocks the others
 
-**Inlining** copies the body of a called method into the caller, so there's no call at all. A call costs a few nanoseconds, but that isn't the main win. Once the callee's code is inside the caller, C2 can optimise both together: fold constants across the boundary, remove null checks it has already done, keep values in registers, unroll and vectorise loops, and run **escape analysis**, which you met in [The Dyno](lesson:the-dyno). An object that's passed to a method that wasn't inlined has escaped, so no inlining means no escape analysis.
+**Inlining** copies the body of a called method into the caller, so there's no call at all. A call costs a few nanoseconds, but that isn't the main win.
+
+Once the callee's code is inside the caller, C2 can optimise both together: fold constants across the boundary, remove null checks it has already done, keep values in registers, unroll and vectorise loops, and run **escape analysis**, which you met in [The Dyno](lesson:the-dyno). An object that's passed to a method that wasn't inlined has escaped, so no inlining means no escape analysis.
 
 C2's main limits, with the JDK 25 defaults:
 
@@ -96,12 +100,22 @@ C2's main limits, with the JDK 25 defaults:
 
 The sizes are bytecode sizes, the number PrintCompilation prints in brackets. `Soft::grip` is 24 bytes, so it's inlined anywhere. Some JDK methods, such as `Math.abs`, `System.arraycopy` and many `String` operations, are **intrinsics**: the JIT replaces them with hand-written machine code, often a single instruction.
 
-> [!TIP] Small methods are free
+> [!KEY] Small methods are free in hot code
 > Splitting a big method into small, well-named ones costs nothing in hot code: the JIT inlines them back. Write the clearest code first and let the profiler tell you where it's slow. A huge method, on the other hand, can be *too big* to inline or even to compile well.
+
+```quiz
+? Why is inlining called the optimisation that unlocks the others?
++ With the callee inside the caller, C2 can optimise both together, escape analysis included
+- It saves the few nanoseconds each call costs, and that adds up
+- An inlined method no longer needs to be compiled on its own
+> The saved call is the small win. The big one is that constant folding, null-check removal, loop optimisations and escape analysis can now see across the call.
+```
 
 ## Call sites: one class, two, or many
 
-`grip()` is an interface method. In `stint`, the call `m.grip(...)` could reach any class that implements `TyreModel`. The interpreter and C1 make a real virtual call every time: C1's `-XX:+PrintInlining` output says `failed to inline: no static binding`. But level 3 also records the class of every `m` it sees at that call site, its **type profile**. HotSpot keeps up to two classes per call site (`TypeProfileWidth = 2`), and C2 uses them:
+`grip()` is an interface method. In `stint`, the call `m.grip(...)` could reach any class that implements `TyreModel`. The interpreter and C1 make a real virtual call every time: C1's `-XX:+PrintInlining` output says `failed to inline: no static binding`.
+
+But level 3 also records the class of every `m` it sees at that call site, its **type profile**. HotSpot keeps up to two classes per call site (`TypeProfileWidth = 2`), and C2 uses them:
 
 - **Monomorphic**, one class seen: C2 inlines that class's method behind a cheap check that `m` really is that class.
 - **Bimorphic**, two classes seen: C2 inlines both, with a check that picks one. In the warm-up session, C2 reports `inline (hot)` for both `Soft::grip` and `Hard::grip`, with a type profile of 22,507 and 22,508 calls.
@@ -115,7 +129,18 @@ You measured the difference in The Dyno, with the same call site and the same wo
 
 One and two classes cost the same, and three is four times slower. That's the step from inlined to not inlined, and the cliff is between 2 and 3.
 
+> [!KEY] The cliff is between two and three classes
+> With one or two classes at a call site, C2 inlines the call. With three or more, it makes a real call and loses everything inlining unlocks.
+
 Should you design around it? Almost never. A virtual call costs a few nanoseconds, which matters only in a loop that runs millions of times and does almost nothing else. When a profile shows such a loop, look at its call sites: sometimes you can split the data by type and run one loop per type, so each loop sees one class.
+
+```quiz
+? An interface in your service has four implementations, all called from one call site. Should you restructure the code?
++ Only if a profile shows that call in a loop that runs millions of times and does almost nothing else
+- Yes: a megamorphic call site is always four times slower, so avoid it
+- No: C2 inlines every implementation once the code is hot
+> A virtual call costs a few nanoseconds. That matters only when it's most of the work in a very hot loop.
+```
 
 ## Speculate, then deoptimise
 
@@ -126,7 +151,9 @@ C2 is optimistic. It compiles for what the profile says *has* happened, and puts
 - this value has never been null
 - no class loaded so far overrides this method (**class hierarchy analysis**)
 
-The code that would handle the other case isn't compiled at all. If a guard fails, the compiled code hits an **uncommon trap**: the JVM rebuilds the interpreter's view of the stack frame, continues in the interpreter, and marks the compiled code **made not entrant**. The method collects a new profile that includes the surprise and is compiled again later. That's **deoptimisation**, and PrintCompilation shows it as `made not entrant: uncommon trap`.
+The code that would handle the other case isn't compiled at all. If a guard fails, the compiled code hits an **uncommon trap**: the JVM rebuilds the interpreter's view of the stack frame, continues in the interpreter, and marks the compiled code **made not entrant**.
+
+The method collects a new profile that includes the surprise and is compiled again later. That's **deoptimisation**, and PrintCompilation shows it as `made not entrant: uncommon trap`.
 
 Deoptimisation isn't a bug: it's what makes the optimism safe, and a few dozen deoptimisations as an application warms up are normal. It becomes a problem when it repeats. If code is compiled, deoptimised and recompiled over and over, the program keeps falling back to the interpreter. JFR records every deoptimisation, with the reason and the place:
 
@@ -145,6 +172,17 @@ The reasons you'll meet most often:
 | `null_check` | A value that had never been null was null |
 
 In Lap 7 you'll make it rain halfway through the warm-up session, bring two new tyre models to the `grip()` call site, and watch the compiled code get thrown away.
+
+> [!KEY] A few deoptimisations are normal; repeats aren't
+> Guards make C2's optimism safe, and a few dozen deoptimisations during warm-up are normal. Code that's compiled and thrown away over and over keeps falling back to the interpreter.
+
+```quiz
+? C2 compiled a call site for `Soft` and `Hard`, and a third tyre model arrives. What happens?
++ A guard fails, the method continues in the interpreter, and it's compiled again later with a new profile
+- The compiled code takes a slower path that C2 compiled just in case
+- The JVM throws a `ClassCastException`
+> C2 doesn't compile the case it hasn't seen. The failed guard is an uncommon trap, and JFR records it as `bimorphic_or_optimized_type_check`.
+```
 
 ## Compiler threads and the code cache
 
@@ -172,7 +210,9 @@ CodeCache: size=245776Kb, used=1802Kb, max_used=1816Kb, free=243971Kb
 Compilation: enabled, stopped_count=0, restarted_count=0
 ```
 
-PitWall uses under 2 MB of the 240 MB reserved (`ReservedCodeCacheSize`). A large application server can use far more. If a segment fills up, the JVM prints a warning that the code heap is full and **stops compiling** until space is freed: new hot code stays in the interpreter, and the application slowly gets slower without any error. `full_count` above 0 means it has happened, and `stopped_count` counts the times compilation stopped. The fix is a larger `-XX:ReservedCodeCacheSize`.
+PitWall uses under 2 MB of the 240 MB reserved (`ReservedCodeCacheSize`). A large application server can use far more.
+
+If a segment fills up, the JVM prints a warning that the code heap is full and **stops compiling** until space is freed: new hot code stays in the interpreter, and the application slowly gets slower without any error. `full_count` above 0 means it has happened, and `stopped_count` counts the times compilation stopped. The fix is a larger `-XX:ReservedCodeCacheSize`.
 
 ## Warm-up in production
 
@@ -183,7 +223,7 @@ The JIT's strength is that it compiles for what your program actually does. Its 
 - **For short command-line tools, consider `-XX:TieredStopAtLevel=1`.** C1 only: faster warm-up, lower peak speed. Lap 7 measures the trade.
 - **Never use `-Xint` (interpreter only) except to prove a point.** Lap 7 does that too.
 
-> [!IMPORTANT] Measure after warm-up
+> [!KEY] Measure after warm-up
 > Any timing you take in the first seconds of a JVM's life measures the interpreter and the compilers as much as your code. JMH runs warm-up iterations for this reason, and the race and strategy sessions report several rounds. Compare the later rounds.
 
 ## Your JIT toolbox
@@ -210,13 +250,13 @@ For deeper digging, `-XX:+UnlockDiagnosticVMOptions -XX:+LogCompilation` writes 
 ```quiz
 ? A method is called once at startup and runs a loop of ten million iterations. When does its loop run as compiled code?
 - Never: a method is compiled only after thousands of calls
-+ During that one call: on-stack replacement compiles the loop and switches to it mid-loop
 - Only from the second call onwards
++ During that one call: on-stack replacement compiles the loop and switches to it mid-loop
 > Back-edge counters make a loop hot even when its method isn't called often, and OSR switches into the compiled loop while it's running. PrintCompilation marks it with `%`.
 
 ? PrintCompilation prints `TyreModels$Soft::grip (24 bytes)   made not entrant: not used` just after a level 4 compilation of the same method. What happened?
-- The method had a bug and was disabled
 + The level 3 version was replaced by the new level 4 version, so no new calls enter it
+- The method had a bug and was disabled
 - The method is no longer called, so the JVM unloaded its class
 > "Made not entrant" means no new call can enter that compiled code. `not used` is the routine reason: a better version replaced it.
 
@@ -234,7 +274,7 @@ For deeper digging, `-XX:+UnlockDiagnosticVMOptions -XX:+LogCompilation` writes 
 
 ? The code cache report shows `full_count=3`. What's the symptom you'd expect, and the fix?
 - `OutOfMemoryError: Metaspace`; raise `MaxMetaspaceSize`
-+ The JIT stopped compiling, so new hot code ran in the interpreter and the service slowed down; raise `-XX:ReservedCodeCacheSize`
 - Longer GC pauses; switch to ZGC
++ The JIT stopped compiling, so new hot code ran in the interpreter and the service slowed down; raise `-XX:ReservedCodeCacheSize`
 > A full code cache doesn't crash anything. It stops compilation, and the JVM prints a warning. `full_count` tells you it happened.
 ```

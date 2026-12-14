@@ -1232,3 +1232,11 @@ body {
   .lesson-cup.is-lab .tyre-svg { animation: none; }
   .trk-car { display: none; }
 }
+
+/* key idea: a yellow stripe where the idea lands */
+.callout-key { --accent: var(--ink); --tint: #fff8d6; border-left: 8px solid var(--yellow); box-shadow: 0 10px 24px -18px rgba(120, 90, 0, .7); }
+.callout-key .callout-title { color: var(--ink); }
+/* quick check: a one-question quiz right after the step that teaches it */
+.quiz-quick { border-top-color: var(--green); }
+.quiz-quick .quiz-prompt::before { content: none; }
+.callout-important .callout-sub { color: #fff; }

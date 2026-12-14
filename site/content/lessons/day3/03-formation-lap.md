@@ -14,7 +14,7 @@ objectives:
 start: pitwall-api
 ---
 
-Before a Grand Prix, the cars do a formation lap: one slow lap to get the tyres and brakes up to temperature, so that when the lights go out, they're ready. Startup is a JVM's formation lap. In Lap 7 you watched the JIT warm up code that was already loaded. Before that, a service has to **load, verify and link** thousands of classes, and on every start it does the same work again.
+Before a Grand Prix, the cars do a formation lap: one slow lap to get the tyres and brakes up to temperature, so that when the lights go out, they're ready. Startup is a JVM's formation lap. In Lap 7 you watched the JIT warm up code that was already loaded. Before that, a service has to **load, verify and link** thousands of classes (read each one, check its bytecode, connect it to the classes it uses), and it does the same work on every start.
 
 **Project Leyden** lets you do that work once. A **training run** records what the application loads and links. The JVM then stores the result in an **AOT cache** (ahead of time), and later runs map the cache into memory instead of repeating the work. JDK 24 introduced it (JEP 483), and JDK 25 made it a one-step command (JEP 514) and added the JIT's method profiles to the cache (JEP 515).
 
@@ -91,6 +91,14 @@ To start an embedded web server and a REST controller, the JVM loaded **7,735 cl
 
 The JDK already gives its own most-used classes a head start: that's **class data sharing** (CDS), on by default. Your application's classes get none, and there are more of them.
 
+```quiz
+? Which of PitWall API's classes get a head start from the CDS archive that ships with the JDK?
+- All of them: CDS covers every class on the class path by default
++ Only the 1,419 JDK classes in the `shared objects file`
+- Any class the service loaded the last time it started
+> The JDK's archive holds only the JDK's own most-used classes, and it doesn't learn from your runs. The 3,877 from Spring, Tomcat, Jackson and the app are read from jars on every start.
+```
+
 ## Step 4: The training run
 
 On JDK 25, one command does the training run and writes the cache:
@@ -118,7 +126,15 @@ The output also has about a hundred warnings like these:
 
 They're expected. Classes generated at run time, such as Spring's dynamic proxies, can't be cached, and a few Spring classes refer to optional libraries that PitWall doesn't use (Reactor, Log4j 2, FreeMarker), so they can't be linked. Those classes are simply loaded the normal way.
 
-> [!IMPORTANT] Train with the same everything
+```quiz
+? The training run prints about a hundred `Skipping ...` warnings. What should you do about them?
+- Fix them, or the JVM won't use the cache
+- Add Reactor, Log4j 2 and FreeMarker to the pom, so those classes can be linked
++ Nothing: those classes are loaded the normal way, and the rest come from the cache
+> Classes generated at run time can't be cached, and a few Spring classes refer to optional libraries that PitWall doesn't use.
+```
+
+> [!KEY] Train with the same everything
 > The cache is only valid for the same JDK build, the same class path with the same jar files, and the same garbage collector family as the training run. Train in the place you'll run: on the same JDK, from the same extracted layout. In Lap 10 you'll do it inside the container image.
 
 ## Step 5: Start with the cache
@@ -136,6 +152,9 @@ $ java -XX:AOTCache=app.aot -jar target/app/pitwall-api.jar
 | 3 | 1.014 s | 0.500 s |
 
 **Twice as fast**, with no change to the code. Later, with the laptop busier and five interleaved runs of each, the medians were 1.42 s and 0.60 s: both moved, and the cache's advantage held.
+
+> [!KEY] Same code, half the startup
+> Each start maps the classes the training run loaded and linked, instead of reading them from jar files again.
 
 Prove where the classes came from now:
 
@@ -158,6 +177,14 @@ $ java -XX:AOTCache=app.aot -Xlog:aot -jar target/app/pitwall-api.jar
 [0.004s][info][aot] trying to map app.aot
 [0.004s][info][aot] Opened AOT cache app.aot.
 ...
+```
+
+```quiz
+? How can you tell that a service really started from its AOT cache?
+- It started faster, so it must have used the cache
+- The JVM won't start at all without its cache
++ `-Xlog:aot` prints "Opened AOT cache", and `-Xlog:class+load` shows classes from `shared objects file`
+> Startup times are noisy, so a faster start proves little. The logs say where the classes came from.
 ```
 
 ## Step 6: When the cache doesn't match
@@ -186,7 +213,10 @@ $ echo $?
 1
 ```
 
-`-XX:AOTMode=on` means "use the cache or don't start". Run your smoke test that way, so a stale cache fails the build instead of slowing down production.
+`-XX:AOTMode=on` means "use the cache or don't start".
+
+> [!KEY] A mismatched cache fails quietly: make it loud
+> Without `-XX:AOTMode=on`, the JVM warns and starts cold. Run your smoke test with it, so a stale cache fails the build instead of slowing down production.
 
 ## ✅ Done when
 
@@ -273,8 +303,8 @@ Optional, and harder.
 ```quiz
 ? Where did most of the time go in PitWall API's 1-second startup?
 - Garbage collection of the startup objects
-+ Loading, verifying and linking about 7,700 classes, nearly 3,900 of them from jar files
 - The JIT compiling Spring's methods with C2
++ Loading, verifying and linking about 7,700 classes, nearly 3,900 of them from jar files
 > That's the work the AOT cache does ahead of time. JDK classes already had a head start from the JDK's own CDS archive.
 
 ? A team ships a container whose AOT cache was trained against `app-1.4.jar`, but the image now contains `app-1.5.jar`. What happens at startup?
@@ -284,8 +314,8 @@ Optional, and harder.
 > Unless `-XX:AOTMode=on` is set, a mismatched cache is ignored. That's why a smoke test with `AOTMode=on` is worth having.
 
 ? Why does the lab extract the Spring Boot fat jar before training?
-- Extracted jars are smaller
 + The JVM can only cache classes from plain jars on the class path, not from jars nested inside another jar
+- Extracted jars are smaller
 - Spring Boot doesn't run from a fat jar on JDK 25
 > `java -Djarmode=tools -jar app.jar extract` produces a small launcher jar and a `lib/` folder that the JVM can map directly.
 

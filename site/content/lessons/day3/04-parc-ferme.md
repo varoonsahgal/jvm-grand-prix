@@ -49,6 +49,14 @@ Operating System Metrics:
 
 The container can run on all 11 of our laptop's processors, but its **quota** is 100 ms of CPU time per 100 ms period: one CPU's worth. The JVM reads the quota from the cgroup files, so `Runtime.availableProcessors()` returns 1, and every pool that's sized from it (GC threads, JIT compiler threads, the common `ForkJoinPool`, the virtual-thread scheduler) is sized for one CPU.
 
+```quiz
+? In this `--cpus=1` container on an 11-CPU laptop, how many carrier threads does the virtual-thread scheduler start with?
+- 11, one for each processor in the container's list
++ 1, because it's sized from `availableProcessors()`, which reads the quota
+- None: carriers are only added as virtual threads block
+> Like every pool sized from `availableProcessors()`, the scheduler is sized for one CPU: the JVM counts the quota, not the processors the container may run on.
+```
+
 Now predict what the JVM's **ergonomics** will choose. [The collectors handout](lesson:garbage-collectors) has the rule. Then check:
 
 ```console
@@ -91,6 +99,9 @@ VM settings:
 Use `-XX:MaxRAMPercentage` rather than `-Xmx` in containers. When someone raises the pod's memory limit from 512 MB to 1 GB, a percentage follows it; an `-Xmx` baked into the image doesn't.
 
 Why 75% and not 100%? Because the heap isn't the only memory a JVM uses: [the memory map from Day 1](lesson:inside-the-engine-bay#the-memory-map) lists the rest (class metadata, the code cache, thread stacks, GC structures, direct buffers). 75% is a common starting point for a service with a modest number of threads. Steps 6 and 7 show what happens when the rest is bigger than you thought.
+
+> [!KEY] Set the heap as a share, and leave room
+> `-XX:MaxRAMPercentage` follows the container's limit when it changes. The rest of the limit is for the memory that isn't heap.
 
 ## Step 3: Build the image
 
@@ -166,6 +177,14 @@ $ docker run --rm --cpus=1 --memory=512m --entrypoint java pitwall-api -jar pitw
 
 The cache saves about 1.2 seconds here, more than twice what it saved on the 11-CPU laptop in Lap 9: with one CPU, class loading, the JIT and the GC all queue for the same core. Startup in a small container is where the cache pays the most.
 
+```quiz
+? Why did the AOT cache save more time in the 1-CPU container than on the 11-CPU laptop?
+- The training run in the image recorded more classes
+- Containers can't use the JDK's CDS archive, so the cache replaces more
++ With one CPU, class loading, the JIT and the GC all queue for the same core
+> The cache removes work that would otherwise wait in line for the only CPU.
+```
+
 ## Step 5: Two ways to run out of memory
 
 Steps 5 to 7 use the PitWall garage from Lap 1, so open a terminal in your PitWall folder: your Lap 8 folder, or `checkpoints/08-pit-crew`. Mount its `target` folder into a JRE container. First, a heap that's too small:
@@ -194,9 +213,19 @@ OOMKilled=true ExitCode=137
 $ docker rm garage
 ```
 
-The output just stops. That's the **kernel's OOM killer**: the container went over its limit, and the kernel sent `SIGKILL` (137 is 128 + 9, the signal's number). The JVM got no warning, so there's no error, no stack trace and no heap dump, and `ExitOnOutOfMemoryError` never ran. In Kubernetes, the pod's status says `OOMKilled`. If your service sometimes vanishes without a word in its log, look there.
+The output just stops. That's the **kernel's OOM killer**: the container went over its limit, and the kernel sent `SIGKILL` (137 is 128 + 9, the signal's number). The JVM got no warning, so there's no error, no stack trace and no heap dump, and even `ExitOnOutOfMemoryError` couldn't have run.
 
-> [!IMPORTANT] Exit code 3 or 137?
+In Kubernetes, the pod's status says `OOMKilled`. If your service sometimes vanishes without a word in its log, look there.
+
+```quiz
+? Why is there no stack trace or heap dump after exit code 137?
+- The JVM was too short of heap to write one
++ The kernel killed the process with `SIGKILL`, so the JVM never got the chance
+- Docker throws away a killed container's output
+> 137 is 128 + 9, the kernel's `SIGKILL`. The JVM gets no warning, so nothing in it runs.
+```
+
+> [!KEY] Exit 3 is the JVM; 137 is the kernel
 > **3** with "Terminating due to java.lang.OutOfMemoryError" means the heap is too small for the data: make the heap bigger or the data smaller (Day 2). **137** with `OOMKilled=true` means the whole process was bigger than the container: the heap plus everything else didn't fit.
 
 ## Step 6: A budget that looks fine
@@ -213,7 +242,7 @@ OOMKilled=true ExitCode=137
 $ docker rm garage
 ```
 
-Killed. Something else is using about 100 MB more than the budget allows. Ask the JVM where its memory goes, with only 100 MB off-heap so that it survives. The JRE image has no `jcmd`, so ask Native Memory Tracking to print its summary when the JVM exits:
+Killed. Something else is using about 100 MB more than the budget allows. Ask the JVM where its memory goes, with only 100 MB off-heap so that it survives. The JRE image has no `jcmd`, so ask Native Memory Tracking (NMT) to print its summary when the JVM exits:
 
 ```console
 $ docker run --rm --memory=400m --memory-swap=400m -v "$PWD/target:/pw" eclipse-temurin:25-jre java -XX:MaxRAMPercentage=40 -XX:NativeMemoryTracking=summary -XX:+UnlockDiagnosticVMOptions -XX:+PrintNMTStatistics -jar /pw/pitwall.jar garage --samples 200000 --splits 0 --offheap 100 --seconds 10
@@ -232,7 +261,10 @@ Total: reserved=1712529073, committed=184696497
 -        Shared class space (reserved=16777312, committed=13303904, readonly=0)
 ```
 
-NMT accounts for 176 MB committed (184,696,497 bytes): 51 MB of heap, the 100 MB of radio buffers (FFM allocations are counted as **Other**), 13 MB of CDS archive, 8 MB of compiled code and a few MB of everything else. The process's resident set is 370 MB. **Half of the memory is something the JVM doesn't know about.**
+NMT accounts for 176 MB committed (184,696,497 bytes): 51 MB of heap, the 100 MB of radio buffers (FFM allocations are counted as **Other**), 13 MB of CDS archive, 8 MB of compiled code and a few MB of everything else. The process's resident set (RSS) is 370 MB. **Half of the memory is something the JVM doesn't know about.**
+
+> [!KEY] The container limit counts RSS, not your budget
+> Heap plus off-heap looked like it fitted, but the kernel counts everything the process holds, including memory the JVM never sees.
 
 ## Step 7: Find the memory nobody counted
 
@@ -258,7 +290,9 @@ $ docker exec garage cat /sys/kernel/mm/transparent_hugepage/enabled
 $ docker rm -f garage
 ```
 
-Those are **glibc malloc arenas**. When many threads call `malloc` at once, glibc gives them separate arenas so they don't contend for one lock, up to 8 arenas per CPU. It counts the CPUs it can run on, not the container's quota (we got the same 89 with `--cpus=1`), so on our 11-CPU laptop that's up to 88. Each arena is a 64 MB-aligned block of address space, and with transparent huge pages set to `always`, the kernel backs the first page each arena touches with a whole **2 MB huge page**. The JVM's threads each `malloc` a little when they start, so 200 threads open 87 arenas plus the main one, at 2 MB each: about 175 MB that NMT doesn't count, because NMT tracks what the JVM asks `malloc` for, not what `malloc` keeps.
+Those are **glibc malloc arenas**. When many threads call `malloc` at once, glibc gives them separate arenas (pools of memory) so they don't contend for one lock, up to 8 arenas per CPU. It counts the CPUs it can run on, not the container's quota (we got the same 89 with `--cpus=1`), so on our 11-CPU laptop that's up to 88.
+
+Each arena is a 64 MB-aligned block of address space, and with transparent huge pages set to `always`, the kernel backs the first page each arena touches with a whole **2 MB huge page**. The JVM's threads each `malloc` a little when they start, so 200 threads open 87 arenas plus the main one, at 2 MB each: about 175 MB that NMT doesn't count, because NMT tracks what the JVM asks `malloc` for, not what `malloc` keeps.
 
 Two fixes, both measured with the budget from Step 6 (154 MB heap, 150 MB off-heap) that was killed:
 
@@ -270,15 +304,23 @@ Two fixes, both measured with the budget from Step 6 (154 MB heap, 150 MB off-he
 
 `MALLOC_ARENA_MAX=2` caps glibc at two arenas. Repeating the 100 MB run above with it brought the count of 2 MB mappings from 89 to 3, and `VmRSS` from 379,728 kB to 206,324 kB. It's a common setting in JVM container images, because the JVM does most of its own allocation and gains little from extra arenas. A crew of virtual threads needs only a few OS threads to carry it, so far fewer threads call `malloc` in the first place.
 
+```quiz
+? Why did a crew of virtual threads also keep the garage alive?
+- Virtual threads' stacks live on the heap, which the container doesn't count
++ A few OS threads carry them, so far fewer threads call `malloc` and open arenas
+- Virtual threads never allocate native memory
+> The arenas grew with the number of OS threads calling `malloc`. Fewer OS threads, fewer 2 MB arenas.
+```
+
 > [!NOTE] Your host may differ
 > Our numbers come from Docker Desktop on a Mac, whose Linux VM sets transparent huge pages to `always`. Many Linux servers use `madvise`, where an arena costs far less than 2 MB and the Step 6 budget may survive without any change. Check yours with the `cat` command above, and measure your real service the same way before you set a memory limit: RSS from `docker stats` or `/proc`, not the heap size.
 
 ## ✅ Done when
 
-- You can predict the collector and maximum heap for a container from its CPU and memory limits, on JDK 25 and on JDK 27.
-- PitWall API runs in a 1-CPU, 512 MB container with a 371 MB heap, and starts with its AOT cache with no warnings, in about half the time it takes without the cache.
-- You can tell exit code 3 (a Java `OutOfMemoryError`) from exit code 137 with `OOMKilled=true` (the kernel), and say which one needs a bigger heap.
-- The garage survives in 400 MB with a 154 MB heap and 150 MB off-heap, and you can explain where the rest of its memory went.
+- [ ] You can predict the collector and maximum heap for a container from its CPU and memory limits, on JDK 25 and on JDK 27.
+- [ ] PitWall API runs in a 1-CPU, 512 MB container with a 371 MB heap, and starts with its AOT cache with no warnings, in about half the time it takes without the cache.
+- [ ] You can tell exit code 3 (a Java `OutOfMemoryError`) from exit code 137 with `OOMKilled=true` (the kernel), and say which one needs a bigger heap.
+- [ ] The garage survives in 400 MB with a 154 MB heap and 150 MB off-heap, and you can explain where the rest of its memory went.
 
 ## 🟣 Purple Sector challenges
 
@@ -345,9 +387,9 @@ Two fixes, both measured with the budget from Step 6 (154 MB heap, 150 MB off-he
 > [!TAKEAWAYS]
 > - **The JVM reads the container's CPU quota and memory limit**, and sizes its heap, its threads and (on JDK 25) its collector from them: one CPU means the Serial collector before JDK 27.
 > - **Size the heap with `-XX:MaxRAMPercentage`**, which follows the limit, and leave room for everything else; the default of 25% wastes most of a small container.
-> - **Train the AOT cache in the image that will run it.** In a 1-CPU container it cut PitWall API's startup from about 2.4 s to 1.3 s.
+> - **Train the AOT cache in the image that will run it**: in a 1-CPU container it cut PitWall API's startup from about 2.4 s to 1.3 s.
 > - **Exit code 137 with `OOMKilled=true` is the kernel, not the JVM**: there's no Java error to log, and the fix is a smaller process or a bigger limit, not a bigger heap.
-> - **NMT only counts what the JVM allocates.** With 200 platform threads, glibc's malloc arenas added about 175 MB that only RSS showed; `MALLOC_ARENA_MAX=2` or fewer OS threads brought it back.
+> - **NMT only counts what the JVM allocates**: with 200 platform threads, glibc's malloc arenas added about 175 MB that only RSS showed, and `MALLOC_ARENA_MAX=2` or fewer OS threads cut it.
 
 ```quiz
 ? A JDK 25 service runs in a pod with `limits: {cpu: 1, memory: 2Gi}` and no JVM flags. Which collector and maximum heap does it get?

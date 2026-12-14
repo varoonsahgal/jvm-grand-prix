@@ -29,7 +29,17 @@ A **virtual thread** (final since JDK 21) is a Java thread that the JVM schedule
 - **They're cheap.** A virtual thread's stack lives on the heap and grows as needed, so a waiting one costs a few hundred bytes to a few kilobytes. You can have millions.
 - **The carriers are a `ForkJoinPool`** with one thread per CPU by default. For a few blocking operations that can't unmount, such as most file I/O, the scheduler temporarily adds a carrier to make up for the blocked one.
 - **Don't pool them.** Create one per task, with `Executors.newVirtualThreadPerTaskExecutor()` or `Thread.ofVirtual().start(...)`. To limit concurrency, for example to protect a database, use a `Semaphore`, not a small pool.
-- **They make waiting cheap, not computing fast.** A CPU-bound task gets nothing from a virtual thread: there are still only as many carriers as CPUs.
+
+> [!KEY] Virtual threads make waiting cheap, not computing fast
+> A CPU-bound task gets nothing from a virtual thread: there are still only as many carriers as CPUs.
+
+```quiz
+? Thousands of virtual threads call a database that takes only a few connections. How do you limit them?
+- Run them on a small fixed pool of virtual threads
++ One virtual thread per task, each acquiring a `Semaphore` before the call
+- Use platform threads, because virtual threads can't be limited
+> A pool throws away what makes virtual threads cheap. A `Semaphore` caps the calls, and the rest wait almost for free.
+```
 
 ## Pinning, then and now
 
@@ -40,9 +50,12 @@ Sometimes a virtual thread can't unmount when it blocks. It **pins** its carrier
 | 21 to 23 | Pins the carrier | Pins the carrier |
 | **24 and later (JEP 491)** | **Unmounts normally** | Pins the carrier |
 
-On JDK 21, the advice was to replace `synchronized` with `ReentrantLock` around any code that could block. On JDK 24 and later, `synchronized` is fine. You'll measure the difference in Lap 8 by running the same program on JDK 21 and JDK 25.
+On JDK 21, the advice was to replace `synchronized` with `ReentrantLock` around any code that could block. Lap 8 checks JDK 25, and its first Purple Sector challenge compares JDK 21.
 
-JFR records an event, `jdk.VirtualThreadPinned`, when a virtual thread blocks while pinned, and `jfr view pinned-threads` summarises it by method. It's the way to check an application that must still run on JDK 21, and to find the native-code pinning that remains.
+JFR records an event, `jdk.VirtualThreadPinned`, when a virtual thread blocks while pinned, and `jfr view pinned-threads` summarises it by method. Use it to check an application that must still run on JDK 21, and to find native-code pinning.
+
+> [!KEY] On JDK 24 and later, `synchronized` is fine
+> Blocking inside `synchronized` no longer pins the carrier; native methods and foreign functions still do.
 
 ## Shared state under contention
 
@@ -54,9 +67,22 @@ When several threads update the same value, they need some kind of coordination,
 | `AtomicLong` | A hardware compare-and-swap: read, compute, and write only if nobody changed it in between; otherwise retry | Correct, no lock, but all threads fight over one memory location, and failed attempts retry |
 | `LongAdder` | Each thread adds to its own cell when there's contention; `sum()` adds the cells up | Correct and fast: threads mostly touch different memory |
 
-The last row hides the real cost. A CPU core can only write to memory it holds exclusively, in units of a 64-byte **cache line**. When eight cores all write to the same `long`, that cache line moves from core to core on every write, and each move takes far longer than the addition. `LongAdder` spreads the writes over several cache lines, so the cores stop fighting. The price is that reading the total is slower and isn't an atomic snapshot, which is fine for counters and statistics.
+The real cost is moving memory between cores. A CPU core can only write to memory it holds exclusively, in units of a 64-byte **cache line**. When eight cores all write to the same `long`, that cache line moves from core to core on every write, and each move takes far longer than the addition.
+
+`LongAdder` spreads the writes over several cache lines, so the cores stop fighting. The price is that reading the total is slower and isn't an atomic snapshot, which is fine for counters and statistics.
+
+> [!KEY] Under contention, the cache line is the cost
+> Cores writing one variable spend their time passing its cache line around, not adding. `LongAdder` gives each thread its own place to write.
 
 Lap 8 races all three. One of them surprises most people.
+
+```quiz
+? What do you give up when you replace an `AtomicLong` counter with a `LongAdder`?
+- Correctness: some increments are lost when threads collide
+- Speed on each increment, because every one takes a lock
++ A cheap, exact read: `sum()` adds up the cells, and isn't an atomic snapshot
+> Every increment still counts, with no lock; the cost moves to the read.
+```
 
 ## Deadlock
 
@@ -89,13 +115,21 @@ A deadlocked program doesn't crash or use CPU. It simply stops making progress, 
 Under a thread's stack, `- locked <0x...>` and `- waiting to lock <0x...>` show which monitors it holds and wants. If those form a cycle, the JVM finds it for you and prints `Found one Java-level deadlock:` at the end of the dump, with the threads and the lines involved.
 
 > [!NOTE] Virtual threads in thread dumps
-> `Thread.print` shows only platform threads, including carriers. To see virtual threads too, use `jcmd <pid> Thread.dump_to_file -format=json threads.json`, which groups them by executor. With a million virtual threads, it's a big file.
+> `Thread.print` shows only platform threads, including carriers. To see virtual threads too, use `jcmd <pid> Thread.dump_to_file -format=json threads.json`, which groups them by executor.
 
 Other ways to get the same information: VisualVM's **Threads** tab draws each thread's state over time and takes dumps with one click, JFR records `jdk.JavaMonitorEnter` events for lock waits (`jfr view contention-by-site`), and `ThreadMXBean.findDeadlockedThreads()` lets an application check itself.
 
+```quiz
+? A thread in a dump is `RUNNABLE`. Is it using CPU?
+- Yes: `RUNNABLE` means it's on a core right now
+- No: `RUNNABLE` means it's queuing for a CPU
++ Not necessarily: a thread blocked in native I/O is `RUNNABLE` too
+> The state can't tell running from waiting on I/O. Compare `cpu=` across two dumps: if it grows as fast as the clock, the thread is busy.
+```
+
 ## New in JDK 25: scoped values
 
-**Scoped values** (JEP 506, final in JDK 25) are the virtual-thread-friendly replacement for many uses of `ThreadLocal`. A `ScopedValue` is bound for the duration of a call and is visible to everything that call runs, including child threads in **structured concurrency** (a preview API in JDK 25, JEP 505). Unlike a `ThreadLocal`, it can't be changed by the code that reads it and is released when the call ends, so a million virtual threads don't each carry a copy of a mutable map. If you're moving request context or security information from `ThreadLocal`s to virtual threads, look at scoped values first.
+**Scoped values** (JEP 506, final in JDK 25) are the virtual-thread-friendly replacement for many uses of `ThreadLocal`. A `ScopedValue` is bound for the duration of a call and is visible to everything that call runs, including child threads in **structured concurrency** (JEP 505, a preview in JDK 25 that runs related subtasks as one unit). Unlike a `ThreadLocal`, it can't be changed by the code that reads it and is released when the call ends, so a million virtual threads don't each carry a copy of a mutable map. If you're moving request context or security information from `ThreadLocal`s to virtual threads, look at scoped values first.
 
 > [!TAKEAWAYS]
 > - **A platform thread is an OS thread with its own native stack; a virtual thread is scheduled by the JVM and keeps its stack on the heap**, so waiting virtual threads are almost free and you can have millions.
@@ -113,8 +147,8 @@ Other ways to get the same information: VisualVM's **Threads** tab draws each th
 > The work is almost all waiting. Virtual threads make waiting cheap; a small pool would queue the requests, and 5,000 platform threads would cost a lot of memory and scheduling.
 
 ? On JDK 21, 1,000 virtual threads each call a `synchronized` method that sleeps for 10 ms. The locks never contend. Why does it take much longer than 10 ms in total?
-- The JVM runs virtual threads one at a time
 + Blocking inside `synchronized` pins each virtual thread to its carrier, so only as many can sleep at once as there are carriers
+- The JVM runs virtual threads one at a time
 - `Thread.sleep` doesn't work in virtual threads
 > On JDK 21 to 23, a virtual thread that blocks while holding a monitor can't unmount. JDK 24's JEP 491 removed that limit.
 
@@ -126,8 +160,8 @@ Other ways to get the same information: VisualVM's **Threads** tab draws each th
 
 ? Two threads each need locks A and B. Thread 1 takes A then B; thread 2 takes B then A. What's the simplest fix that makes a deadlock impossible?
 - Make both locks `volatile`
-+ Make both threads take A first, then B
 - Give thread 1 a higher priority
++ Make both threads take A first, then B
 > With one global order there can be no cycle. Priorities and `volatile` don't affect locking.
 
 ? A thread dump shows a thread with `cpu=58210.33ms elapsed=60.12s`. What does that tell you?

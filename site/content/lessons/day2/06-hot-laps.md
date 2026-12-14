@@ -15,7 +15,9 @@ objectives:
 start: checkpoints/06-tyre-wear
 ---
 
-Qualifying laps are only quick once the tyres are warm. The `warmup` session measures the JVM's version of that. It runs the same tyre calculation thirty times, one "lap" each, and draws a bar for how long each lap took. Every lap does exactly the same work: 50,000 calls to `grip()` on an array of tyre models. Any change in lap time comes from the JVM, not the code.
+Qualifying laps are only quick once the tyres are warm. The `warmup` session measures the JVM's version of that.
+
+It runs the same tyre calculation thirty times, one "lap" each, and draws a bar for how long each lap took. Every lap does exactly the same work: 50,000 calls to `grip()` on an array of tyre models. Any change in lap time comes from the JVM, not the code.
 
 This lap doesn't change any code until the challenges. Use your Lap 6 folder or `checkpoints/06-tyre-wear`. Keep [the JIT handout](lesson:the-jit) open: this lab is that handout, live.
 
@@ -65,6 +67,14 @@ The same work went from **1.37 ms to 0.05 ms**, about 25 times faster, in eleven
 
 The last line, `grip checksum`, adds up every result. It will be the same however the code is compiled, and in the challenges it proves that your changes didn't change the answer.
 
+```quiz
+? Why does the lap time drop in steps, with flat stretches in between?
+- Each step is a garbage collection clearing out earlier laps' objects
++ Each step is the JVM swapping in a better compiled version of the code
+- Each step is the CPU's caches filling with the tyre models
+> Every lap does the same work, so the change comes from the JVM: each step is a new compilation being installed.
+```
+
 ## Step 2: No compiler at all
 
 How much is the JIT worth? Run **Lap 7 · Warm-up (interpreter only)**, which adds `-Xint`:
@@ -87,6 +97,9 @@ No warm-up and no steps: every lap takes about **2.4 ms**, almost **50 times** s
 
 Notice too that lap 1 with the JIT (1.37 ms) was already faster than any interpreted lap. The loop itself was still being interpreted, but it calls `grip` 50,000 times, and by the end of lap 1 the JIT had already compiled `grip`.
 
+> [!KEY] Read early timings with warm-up in mind
+> The interpreter alone was almost 50 times slower than warm C2 code. A timing from a JVM's first laps measures the compilers as much as your code.
+
 ## Step 3: Watch it compile
 
 Now watch the compilations happen. `-XX:+PrintCompilation` prints a line when a compilation *starts*, and another when compiled code is retired. Filter for the two classes that matter:
@@ -108,6 +121,14 @@ Without the `grep`, the compiler's lines and the program's lap lines come out mi
 | 11 on | Nothing more for `stint`. Every lap runs at 0.05 ms |
 
 By the log, C2 took about four laps to compile the whole of `stint`, and the program carried on with the code it already had in the meantime, at 0.11 to 0.19 ms a lap. That's the point of compiling in the background: the program never waits for C2.
+
+```quiz
+? What ran `stint` during the four laps that C2 spent compiling it?
+- Nothing: the program paused until C2 had finished
+- The interpreter, since compiled code can't run during recompilation
++ The code it already had, including the OSR versions of the loop
+> Compilation happens on background threads. The program keeps running whatever version is installed until the new one is ready.
+```
 
 ## Step 4: Make it rain
 
@@ -138,7 +159,10 @@ Two things happened, and they're different problems:
 1. **Lap 20 took 1.01 ms**, almost as long as the very first lap. The JIT's optimised code was thrown away, and the loop went back to the interpreter.
 2. **From lap 21 the laps settle at about 0.20 ms**: warm again, but four times slower than the 0.05 ms dry laps. Even the quicker last lap is nearly three times slower than in the dry.
 
-Four times slower is exactly the step The Dyno measured in `MegamorphicBench`, between two classes and three. The next three steps find both problems in the evidence.
+Four times slower is exactly the step The Dyno measured in `MegamorphicBench`, between two classes and three. The next two steps find both problems in the evidence.
+
+> [!KEY] A deoptimisation costs a lap; megamorphism costs every lap
+> Lap 20's 1.01 ms is compiled code being thrown away, once. The 0.20 ms laps after it are the lasting cost of a call site that now sees four classes.
 
 ## Step 5: Find the deoptimisation
 
@@ -188,10 +212,20 @@ java.util.Collections$UnmodifiableCollection$1.next()           1,080           
 ...
 ```
 
-(Columns narrowed.) The reasons include the whole JVM's run, JDK code too: a few deoptimisations while any program starts are normal. The site view finds yours. `Warmup.stint`, **line 41, bytecode 37**, five times. Line 41 is `total += m.grip(i % 40, 70 + i % 50);`, and bytecode 37 is the `grip` call in it. `bimorphic_or_optimized_type_check` is the failed guard from the [handout's table](lesson:the-jit#speculate-then-deoptimise): a call site compiled for two classes saw a third.
+(Columns narrowed.) The reasons include the whole JVM's run, JDK code too: a few deoptimisations while any program starts are normal.
+
+The site view finds yours: `Warmup.stint`, **line 41, bytecode 37**, five times. Line 41 is `total += m.grip(i % 40, 70 + i % 50);`, and bytecode 37 is the `grip` call in it. `bimorphic_or_optimized_type_check` is the failed guard from the [handout's table](lesson:the-jit#speculate-then-deoptimise): a call site compiled for two classes saw a third.
 
 > [!TIP] Find bytecode 37 yourself
 > To check it, run `javap -c -l -cp target/classes dev.pitwall.jit.Warmup` in the terminal. The `LineNumberTable` at the end of `stint` maps bytecode offsets to line numbers, and offset 37 is an `invokeinterface` of `TyreModel.grip`. The `goto 5` at the end of the loop is why OSR compilations of `stint` say `@ 5`.
+
+```quiz
+? PrintCompilation already showed `made not entrant: uncommon trap`. What does `deoptimizations-by-site` add?
++ Where the failed guard was: `Warmup.stint`, line 41, bytecode 37, the `grip` call
+- How long each deoptimisation stopped the program
+- Which of the two JIT compilers produced the code
+> PrintCompilation tells you *that* code was thrown away. JFR's views tell you why and where.
+```
 
 ## Step 6: See the inlining decision change
 
@@ -220,6 +254,17 @@ Ignore the `callee changed to` bookkeeping. C2 inlined **both** `Soft::grip` and
 ```
 
 Four classes: **megamorphic**. C2 now makes a real interface call 50,000 times a lap, and can't optimise the tyre arithmetic together with the loop. That's the 0.05 ms → 0.20 ms.
+
+> [!KEY] Losing inlining costs more than the call
+> A megamorphic call site isn't just a slower call: C2 can no longer optimise the callee's code together with the loop around it.
+
+```quiz
+? C1 says `failed to inline: no static binding`; C2 after the rain says `failed to inline: virtual call`. What's the difference?
++ C1 never speculates on the receiver's class; C2 does, but gives up once the call site sees more than two
+- Both mean that `grip` is too big to inline
+- C2's line means `grip` hasn't been compiled yet
+> C1 makes a real call to any interface method. C2 inlined two classes in the dry, and stopped only when the call site turned megamorphic.
+```
 
 ## ✅ Done when
 

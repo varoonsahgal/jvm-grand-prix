@@ -30,6 +30,8 @@ The chequered flag is out. Three days ago, PitWall parsed telemetry with a regex
 
 Every "after" gave the same results as its "before", and where a session prints a checksum, the same checksum. The four rules from [Lights Out](lesson:lights-out) say to trust none of these numbers until you've run them more than once, and Lap 4 showed that "fastest" depends on which number you're asked about: throughput, pauses or memory.
 
+In the Grand Prix, flags alone made the original race 1.2 times faster; the code, more than 20 times.
+
 ## The playbook
 
 When something is slow, start from what you can see, not from what you suspect:
@@ -50,6 +52,17 @@ When something is slow, start from what you can see, not from what you suspect:
 
 The flags and commands behind every row are on [the Pit Board](page:cheat-sheet).
 
+> [!KEY] Start from the symptom, not the suspect
+> Each symptom points to a different first tool.
+
+```quiz
+? A GC log shows lots of young collections, but heap after GC stays flat. Where do you look first?
+- A heap dump, to find the leak
++ JFR `allocation-by-site`, to find what allocates the most
+- A bigger heap, so collections happen less often
+> A flat heap after GC isn't a leak. Many young collections mean a lot of allocation.
+```
+
 ## Monday morning
 
 Pick one service you're responsible for, and take its measurements before you change anything:
@@ -60,6 +73,17 @@ Pick one service you're responsible for, and take its measurements before you ch
 4. **Check the container.** Is the heap a percentage of the limit? On JDK 21 or 25 with fewer than 2 CPUs, has someone chosen a collector, or is it Serial by default? How far is RSS from the limit?
 5. **Try one change, in a branch.** An AOT cache is a good first one: no code changes, and Lap 9 showed what it can do for startup.
 
+> [!KEY] Take the numbers before you change anything
+> They're the "before" that every "after" needs.
+
+```quiz
+? Why record with JFR all the time, rather than start a recording when something goes wrong?
+- JFR can only be started when the JVM starts
++ The hour before the problem is already recorded, ready for `JFR.dump`
+- A later recording can't see GC or lock events
+> A recording started late only sees what happens next, and by then the problem may be over.
+```
+
 ## What's coming
 
 You trained on JDK 25 LTS. The next releases change some of what you measured this week:
@@ -67,14 +91,14 @@ You trained on JDK 25 LTS. The next releases change some of what you measured th
 - **JDK 26** lets the AOT cache store objects in a format any collector can load, ZGC included (JEP 516), and improves G1's throughput (JEP 522).
 - **JDK 27** makes G1 the default collector even in small containers (JEP 523), turns compact object headers on by default (JEP 534), and removes `-XX:MaxRAM`, which you saw it ignore in Lap 10.
 - **JDK 28**, in rampdown now, previews value classes and objects (JEP 401, Project Valhalla): objects without identity, which the JVM can lay out flat in arrays and fields, like the primitive arrays you used to replace boxing in Lap 6.
-- **JDK 29**, in September 2027, is the next long-term-support release, and the next upgrade most teams will plan for.
+- **JDK 29**, in September 2027, is the next long-term-support release.
 
 When a JEP number catches your eye, `openjdk.org/jeps/<number>` has the design and, often, the JDK team's own measurements.
 
 > [!TAKEAWAYS]
-> - **Measure, change one thing, measure again, and keep the checksum**: every result this week came from those four rules.
-> - **Start from the symptom**: busy or idle CPU, young collections or a climbing heap, a slow start or a kill from outside. Each one points to a different first tool.
-> - **Most of the speed came from the code, not the flags**: in the Grand Prix, flags alone made the race 1.2 times faster and the code made it more than 20 times faster.
+> - **Measure first, change one thing at a time, keep the checksum and run it more than once**: every result this week came from those four rules.
+> - **Start from the symptom**, because busy or idle CPU, young collections or a climbing heap, a slow start or a kill from outside each point to a different first tool.
+> - **Most of the speed came from the code, not the flags**: in the Grand Prix, flags alone made the race 1.2 times faster and the code more than 20 times.
 > - **On Monday, read the flags, record with JFR all the time, and write down four numbers** before you change anything.
 > - **Keep an eye on JDK 26 and 27**: AOT caches for every collector, G1 everywhere and compact headers by default will change your defaults when you upgrade.
 

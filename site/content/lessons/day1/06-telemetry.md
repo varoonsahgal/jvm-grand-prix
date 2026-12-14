@@ -35,7 +35,8 @@ $ java -jar target/pitwall.jar race
 🏁 5 sessions in 3,647 ms · checksum 3209155712bf0a69
 ```
 
-Three runs of the same code spread over 800 ms. That spread is your noise floor: a change has to beat it clearly before it counts.
+> [!KEY] The spread between runs is your noise floor
+> Three runs of the same code spread over 800 ms. A change has to beat that spread clearly before it counts.
 
 ## Step 2: Record the race
 
@@ -67,6 +68,14 @@ $ jfr summary lap2.jfr
 ```
 
 (Trimmed.) Five seconds of race produced 405 execution samples, 1,415 allocation samples and 55 garbage collections. Those are what the next two steps read.
+
+```quiz
+? What is each of the 405 `jdk.ExecutionSample` events?
++ One running thread's call stack, recorded when JFR's sampler looked
+- One call to a PitWall method, timed from entry to exit
+- One method call that took longer than a threshold
+> JFR is a sampling profiler: at regular intervals it records where each running thread is. Counting where the samples land shows where the time goes.
+```
 
 ## Step 3: Find the hot methods
 
@@ -259,7 +268,18 @@ $ java -jar target/pitwall.jar race
 🏁 5 sessions in 1,706 ms · checksum 3209155712bf0a69
 ```
 
-More than twice as fast, and the same checksum. That's a real result. Don't stop here, though: profile again, because the hot spot has moved.
+```quiz
+? The new parser raced in 1,646 to 1,752 ms, against the starter's 3,647 to 4,452 ms, with the same checksum. Is the speed-up real?
+- Not yet: only a JMH benchmark can prove a speed-up
++ Yes: the gap is far bigger than the spread between runs, and the result hasn't changed
+- You can't tell until you've profiled the new version
+> Repeated timings that clear the noise floor, plus an unchanged checksum, are the proof. A profile tells you where the time goes, not whether a fix worked.
+```
+
+More than twice as fast, and the same checksum. That's a real result.
+
+> [!KEY] After every fix, profile again
+> The hot spot moves. Once the parser is fast, something else is the slowest part, and only a fresh profile shows what it is.
 
 ## Step 8: Profile again and fix the lap timer
 
@@ -313,6 +333,14 @@ Every sample formats a fresh `String` key such as `"44-012"`, which means parsin
 
 Two ideas are at work. The `int` key removes all the formatting. And because samples arrive lap by lap, the window for this sample is almost always the one used for the previous sample, so `current` skips the map lookup altogether. Car numbers are below 100 and laps below 100,000, so `car * 100_000 + lap` can't collide.
 
+```quiz
+? Why can `car * 100_000 + lap` never give two different laps the same key?
+- `HashMap` handles collisions, so keys don't need to be unique
+- Multiplying by a round number spreads the keys evenly across the map
++ Laps stay below 100,000, so the lap never spills into the car's part of the number
+> A `HashMap` copes with keys that share a hash code, but two laps with the *same key* would share one `LapWindow`. Keeping each part in its own range rules that out.
+```
+
 ## Step 9: Prove it
 
 Run the tests (8 green), then race three times:
@@ -337,6 +365,9 @@ $ java -jar target/pitwall.jar race
 
 About 3.5 times faster than the starter's average, with an identical result. Notice that the spread between runs shrank too: less garbage means fewer GCs to get in the way.
 
+> [!KEY] A speed-up needs three proofs
+> Count a speed-up only with repeated timings that beat the noise, green tests and an unchanged checksum. Each one catches a different way to fool yourself.
+
 ## Step 10: Time the parser itself
 
 The session's total includes the lap timer and the leaderboard. To see what the parser alone gained, use JDK 25's method timing on both versions. From the `starter` folder:
@@ -349,6 +380,14 @@ $ jfr view --width 140 method-timing mt.jfr
 Timed Method                                                                             Invocations Minimum Time Average Time Maximum Time
 ---------------------------------------------------------------------------------------- ----------- ------------ ------------ ------------
 dev.pitwall.telemetry.TelemetryParser.parse(String)                                        3,000,000  0.000166 ms  0.000424 ms  3.760000 ms
+```
+
+```quiz
+? The new `parse` averages 0.000424 ms, but its maximum is 3.760000 ms. Why is the maximum so much higher?
++ The first calls run in the interpreter, before the JIT compiles `parse`
+- One radio line was much longer than the rest
+- JFR's timing code is slow the first time it runs
+> The average covers 3,000,000 calls, nearly all of them compiled. The few slow interpreted calls at the start set the maximum.
 ```
 
 The new `parse` averages 0.42 µs per line. The starter's averaged 1.25 µs under the same timing (you saw it in the [handout](lesson:telemetry-first#new-in-jdk-25-method-timing)), so the parser itself is about three times faster. The maximum is far higher than the average because the first calls run in the interpreter, before the JIT compiles `parse`.
@@ -452,13 +491,13 @@ Optional, and harder. Work on a copy of your finished lab (or of `checkpoints/02
 ```quiz
 ? Why was `line.matches(VALID_LINE)` so expensive in the starter's parser?
 - Regular expressions are always slower than hand-written code
-+ `String.matches` compiles the pattern every time it's called, so the race compiled it three million times
 - The pattern used `.*`, which makes the regex engine backtrack on every line
++ `String.matches` compiles the pattern every time it's called, so the race compiled it three million times
 > `String.matches` is shorthand for `Pattern.matches(regex, this)`, which calls `Pattern.compile`. A precompiled `static final Pattern` would have removed most of the cost; the rewrite removed the regex entirely.
 
 ? `jfr view hot-methods` shows mostly JDK methods (`String.indexOf`, `Pattern.atom`, `FloatingDecimal`). Does that mean the JDK is the bottleneck?
-- Yes: upgrading the JDK is the fix
 + No: hot methods show where the CPU was, and you find the cause in the code that called those methods
+- Yes: upgrading the JDK is the fix
 - No: JFR attributes your code's time to JDK methods by mistake
 > Library methods do the work, but your code decides how often they're called. A flame graph, or JMC's stack-trace panel, leads from the hot method back to the PitWall line.
 

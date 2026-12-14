@@ -90,6 +90,9 @@ The output is one long line. Find these in it (the pid is the garage from Step 1
 
 `-XX:+PrintFlagsFinal` shows the same values before a program starts; `VM.flags` shows them in a running one.
 
+> [!KEY] Ask the running JVM, not the deploy script
+> `VM.command_line` shows what the process was started with, and `VM.flags` the values after ergonomics. Neither needs a restart.
+
 ## Step 4: Look at the heap
 
 `GC.heap_info` shows the heap's size and how G1 has divided it:
@@ -102,6 +105,14 @@ garbage-first heap   total reserved 524288K, committed 353280K, used 216257K [0x
 ```
 
 512 MB is reserved (your `-Xmx`), 345 MB is committed so far, and 211 MB is in use. G1 splits the heap into 1 MB **regions**; right now 8 of them are young regions, where new objects go. Day 2 is about what G1 does with them.
+
+```quiz
+? `GC.heap_info` says `committed 353280K, used 216257K`. What fills the difference?
+- Garbage waiting for the next collection
++ Empty space G1 has committed, ready for new objects
+- Memory the JVM has leaked and can't use again
+> Committed is what the heap has taken from the operating system; used is what objects occupy. The rest is empty space, ready for new ones.
+```
 
 ## Step 5: Weigh the objects
 
@@ -169,14 +180,26 @@ Total: reserved=2441837KB, committed=463997KB
 | Code | 8 MB | Machine code from the JIT, and the interpreter |
 | Everything else | about 12 MB | Class metadata, symbols, compiler arenas, NMT itself |
 
-That's 453 MB committed in total, more than the 374 MB RSS, because committed pages only become resident once they're touched. The heap committed 345 MB but holds only 211 MB of objects. So the RSS above the heap isn't a mystery: it's the GC, the threads, the shared classes and the code cache, each with its own line.
+Count the threads: 227 is 200 crew threads plus 27 of the JVM's own (compiler threads, GC threads, the reference handler and a few more). `jcmd 86958 Thread.print` lists them all, with the CPU time each has used. Day 3 uses it to catch a runaway thread.
 
-> [!TIP]
-> Count the threads. 227 is 200 crew threads plus 27 of the JVM's own: compiler threads, GC threads, the reference handler and a few more. `jcmd 86958 Thread.print` lists them all, with the CPU time each has used. Day 3 uses it to catch a runaway thread.
+The table adds up to 453 MB committed, more than the 374 MB RSS, because committed pages only become resident once they're touched. The heap committed 345 MB but holds only 211 MB of objects.
+
+> [!KEY] NMT accounts for every megabyte above the heap
+> The RSS above the heap isn't a mystery: it's the GC, the threads, the shared classes and the code cache. When a process outgrows its heap, NMT shows where the rest went.
+
+```quiz
+? NMT's committed total is 453 MB, but the RSS is only 374 MB. How can that be?
+- NMT counts reserved memory as committed
+- RSS leaves out the Java heap
++ Committed pages only become resident once they're touched
+> Committed memory is promised by the operating system; RSS counts only the pages in RAM right now.
+```
 
 ## Step 7: Try the VisualVM view (VS Code)
 
-If you use VS Code, open the **VisualVM** view in the activity bar. When you start a configuration from Run and Debug, the view picks up the new process as **Process: starter (pid …)** and offers **Thread dump**, **Heap dump**, **CPU sampler**, **Memory sampler** and **JFR**. Each one does its job on the running process and opens the result in VisualVM. (For a JVM started outside VS Code, click **Process** and select it from the list.) Take a thread dump and find one of the `crew-` threads:
+If you use VS Code, open the **VisualVM** view in the activity bar. When you start a configuration from Run and Debug, the view picks up the new process as **Process: starter (pid …)** and offers **Thread dump**, **Heap dump**, **CPU sampler**, **Memory sampler** and **JFR**. Each one does its job on the running process and opens the result in VisualVM.
+
+For a JVM started outside VS Code, click **Process** and select it from the list. Take a thread dump and find one of the `crew-` threads:
 
 ```text
 "crew-0" #31 [34563] daemon prio=5 os_prio=31 cpu=0.13ms elapsed=6.17s tid=0x000000081923c010 nid=34563 waiting on condition  [0x0000000170fb6000]
@@ -227,6 +250,17 @@ Fill in the comparison:
 
 The array of references didn't change: compact headers shrink object headers, not references. Stop the garage with **Enter**.
 
+> [!KEY] One flag shrank every object
+> `-XX:+UseCompactObjectHeaders` cut the garage from 205 MB to 166 MB of live heap, with no code change. Small objects like `SectorSplit` gain the most.
+
+```quiz
+? Each `SectorSplit` shrank from 24 to 16 bytes, yet the `SectorSplit[]` line stayed at 16,000,016 bytes. Why?
+- Compact headers apply only to your own classes, not to arrays
++ The array is almost all references, and compact headers don't shrink references
+- References grew to hold the class pointer that the header gave up
+> The array holds one reference per split, and references keep their size. Only the 4,000,000 objects themselves got smaller.
+```
+
 ## Step 9: How deep can a lap go?
 
 The `replay` session replays a lap recursively, one stack frame per corner, until the stack runs out. Run it three times: with the default stack, with the **Lap 1 · Replay (256k stack)** configuration, and with an 8 MB stack from the terminal:
@@ -244,6 +278,14 @@ $ java -Xss8m -jar target/pitwall.jar replay
 ```
 
 An eighth of the default stack would suggest about 2,450 corners at 256 KB, and you got 804. The [handout](lesson:inside-the-engine-bay#stacks-and-recursion) explains why: at that depth, `replay` is still running in the interpreter, whose frames are much bigger than the JIT's. Run the default once more and you may see a slightly different number, because it depends on when the JIT finishes compiling `replay`.
+
+```quiz
+? Why can the default stack give a slightly different number of corners each time?
++ Frames are big until the JIT compiles `replay` and small after, and when it finishes varies from run to run
+- The operating system gives each thread a slightly different stack
+- A garbage collection can move some frames off the stack
+> The sooner `replay` is compiled, the sooner the frames get small, and the deeper the recursion goes before the stack runs out.
+```
 
 ## ✅ Done when
 
@@ -321,13 +363,13 @@ Optional, and harder than the lap. None of them changes the code.
 
 ? The class histogram shows `4000000  64000000  dev.pitwall.garage.SectorSplit`. Which flag is the JVM running with?
 - `-Xmx512m`
-+ `-XX:+UseCompactObjectHeaders`
 - `-XX:+UseCompressedOops`
++ `-XX:+UseCompactObjectHeaders`
 > 64,000,000 bytes over 4,000,000 instances is 16 bytes each: an 8-byte compact header and two `int`s. With the standard 12-byte header, the same record takes 24 bytes.
 
 ? Native Memory Tracking reports `Thread (reserved=463832KB, committed=17368KB)` for 227 threads. How much RAM are the thread stacks really using?
-- About 453 MB, the reserved amount
 + At most about 17 MB, the committed amount, and possibly less if not every committed page has been touched
+- About 453 MB, the reserved amount
 - Nothing: thread stacks are part of the Java heap
 > Reserved memory is address space only. Committed memory is backed by the OS and becomes resident once touched. Stacks live outside the heap, which is why they appear as their own NMT category.
 

@@ -99,7 +99,8 @@
     function update() {
       var answered = qs.filter(function (q) { return q.classList.contains('is-answered'); });
       var right = answered.filter(function (q) { return q.classList.contains('is-right'); }).length;
-      if (!answered.length) { score.textContent = ''; return; }
+      // A quick check has one question: its verdict says it all, so it keeps no score.
+      if (!answered.length || qs.length === 1) { score.textContent = ''; return; }
       score.textContent = right + ' / ' + qs.length + (answered.length === qs.length ? (right === qs.length ? ' · 🏆 Perfect lap!' : ' · Round finished') : '');
     }
     qs.forEach(function (q, qi) {
@@ -121,7 +122,7 @@
           verdict.classList.toggle('bust', !ok);
           explain.hidden = false;
           update();
-          if (qs.every(function (x) { return x.classList.contains('is-right'); })) {
+          if (qs.length > 1 && qs.every(function (x) { return x.classList.contains('is-right'); })) {
             shower(40);
             toast('<b>Perfect lap!</b> Every answer right.');
           }

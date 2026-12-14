@@ -47,6 +47,14 @@ Read it line by line:
 - **GC pauses** counts the stop-the-world pauses and adds up their time. **GC throughput** is the share of wall time *not* spent in pauses: 97.3% here.
 - **Batch latency** is the distribution of the 10,000-sample batches. The median batch took 2.54 ms; one in a thousand took 9.98 ms or more; the slowest took 12.65 ms.
 
+```quiz
+? What does G1's `GC throughput 97.3%` measure?
++ The share of wall time not spent in stop-the-world pauses
+- The share of allocated memory that G1 reclaimed
+- The share of CPU left over after all GC work, concurrent work included
+> It counts only pauses: 296 ms of them in a 10,822 ms run. Concurrent GC work doesn't show up in it.
+```
+
 Open `gc-g1.log`. You'll recognise the lines from the [handout](lesson:garbage-collectors#g1-the-default):
 
 ```text
@@ -57,7 +65,7 @@ Open `gc-g1.log`. You'll recognise the lines from the [handout](lesson:garbage-c
 [1.128s][info][gc] GC(10) Pause Young (Mixed) (G1 Evacuation Pause) 199M->92M(264M) 2.331ms
 ```
 
-Count the kinds of pause: `grep -c "Pause Young" gc-g1.log` and `grep -c "Pause Full" gc-g1.log`. In our run it was 108 young pauses and **no** full GCs. Young, mixed, remark and cleanup pauses make up the rest of the 174.
+Count the kinds of pause: `grep -c "Pause Young" gc-g1.log` and `grep -c "Pause Full" gc-g1.log`. In our run it was 108 young pauses and **no** full GCs. `Pause Young` also matches the mixed collections (`Pause Young (Mixed)`), so all 108 are young-generation collections of some kind; remark and cleanup pauses make up the rest of the 174.
 
 ## Step 3: Run ZGC
 
@@ -84,7 +92,17 @@ $ java -Xmx768m -XX:+UseZGC -Xlog:gc:file=gc-zgc.log -jar target/pitwall.jar end
 [2.720s][info][gc] GC(6) Major Collection (Allocation Rate) 578M(75%)->208M(27%) 0.063s
 ```
 
-A **Minor Collection** collects the young generation, a **Major Collection** the whole heap, and the reason is in brackets: `Allocation Rate` means ZGC predicted the heap would fill up and started early. The time at the end (54 ms, 63 ms) is how long the *concurrent* cycle took, while PitWall kept running. If a cycle ever can't keep up, the log says `Allocation Stall`, and the application thread that wanted memory waits. Check: `grep -c "Allocation Stall" gc-zgc.log`. Ours had none.
+A **Minor Collection** collects the young generation, a **Major Collection** the whole heap, and the reason is in brackets: `Allocation Rate` means ZGC predicted the heap would fill up and started early. The time at the end (54 ms, 63 ms) is how long the *concurrent* cycle took, while PitWall kept running.
+
+If a cycle ever can't keep up, the log says `Allocation Stall`, and the application thread that wanted memory waits. Check: `grep -c "Allocation Stall" gc-zgc.log`. Ours had none.
+
+```quiz
+? GC(3) ends with `0.054s`. How long did PitWall stop for that collection?
+- 54 ms: the time at the end of the line is the pause
+- Not at all: ZGC never stops the application's threads
++ Microseconds: the 54 ms is the concurrent cycle, which ran while PitWall kept going
+> ZGC's log times the whole concurrent cycle. Its pauses are microseconds long, which is why PitWall's whole-millisecond counter shows `total pause 0 ms`.
+```
 
 ## Step 4: Run the other three
 
@@ -125,6 +143,17 @@ What the table says:
 - **G1 had the best p99.9 and maximum in this run**, with no full GC at all: its concurrent marking and mixed collections kept the old generation under control.
 - **ZGC and Shenandoah paused almost not at all**, yet their p99.9 wasn't the lowest. A batch can be slow for reasons other than a pause: GC threads running alongside PitWall take CPU, and barriers add a little to every reference load.
 
+> [!KEY] Collectors differ in the tail, not the total
+> All five finished within 8% of each other, but their slowest batches were ten times apart. Compare collectors on tail latency as well as throughput.
+
+```quiz
+? Parallel had full GCs in this stint and G1 had none. Why?
+- G1's 200 ms pause-time goal doesn't allow full GCs
+- G1 runs more GC threads than Parallel
++ G1 marks the old generation concurrently and reclaims it a few regions at a time in mixed collections
+> Parallel cleans the old generation only by stopping everything. G1 finds the garbage while PitWall runs and takes old regions a few at a time, which kept the old generation under control.
+```
+
 ## Step 6: Run it again
 
 Run G1 and ZGC once more each. Here's our second run, a few minutes after the first:
@@ -138,8 +167,8 @@ Run G1 and ZGC once more each. Here's our second run, a few minutes after the fi
 
 The medians hardly moved, but ZGC's maximum went from 19 ms to 100 ms. Tail latency is the noisiest number you'll ever measure: one background process waking up, one burst from the IDE, and a concurrent collector that needed a spare core doesn't have one. On another day, on a busier laptop, ZGC's p99.9 in the same stint was 24.52 ms and G1's 17.88 ms.
 
-> [!IMPORTANT]
-> Never choose a collector from one run on a laptop. Run each candidate several times, on hardware like production's, under production-like load, and compare the distributions. If the tail is what matters, look at p99.9 and the maximum across *all* the runs, not the best one.
+> [!KEY] Never choose a collector from one run
+> Run each candidate several times, on hardware like production's, under production-like load, and compare the distributions. If the tail is what matters, look at p99.9 and the maximum across *all* the runs, not the best one.
 
 ## Step 7: Ask JFR for the pauses
 
@@ -175,11 +204,22 @@ Maximum Pause Time: 16.1 ms
 
 These are percentiles of the *pauses* themselves, not of PitWall's batches. Notice that this recorded run had 402 ms of pauses where the unrecorded ones had about 300: recording costs a little, and so does every other measurement. `jfr view gc-configuration endurance.jfr` tells you which collector and how many GC threads the run used (`Parallel GC Threads: 9`, `Concurrent GC Threads: 2` on this 11-CPU laptop).
 
+```quiz
+? `jfr view gc-pauses` reports `P99 Pause Time: 15.2 ms`. Is that PitWall's p99 batch latency?
++ No: it's the 99th percentile of the 171 GC pauses, not of PitWall's batches
+- Yes: JFR measures the same batches, only more precisely
+- No: it's the p99 of the concurrent marking cycles
+> PitWall times its own batches, and a batch can be slow for reasons other than a pause. JFR's view summarises only the pauses.
+```
+
 ## Step 8: Choose
 
-For PitWall's pit wall, a person is watching live timing, so a 200 ms freeze is visible and the tail matters more than the last 3% of throughput. On this evidence, **G1 with a sensible `-Xmx`** is the choice: the best worst case in our runs, no full GCs and no tuning. ZGC is the one to evaluate next if the heap grows to many gigabytes, on a machine with spare cores. Serial is out: its full GCs are exactly the freezes the engineers would notice.
+For PitWall's pit wall, a person is watching live timing, so a 200 ms freeze is visible and the tail matters more than the last 3% of throughput. On this evidence, **G1 with a sensible `-Xmx`** is the choice: the best worst case in our runs, no full GCs and no tuning.
 
-That's a decision made from your own measurements, which is the point. On another workload the ranking can change completely.
+ZGC is the one to evaluate next if the heap grows to many gigabytes, on a machine with spare cores. Serial is out: its full GCs are exactly the freezes the engineers would notice.
+
+> [!KEY] Choose from your own measurements
+> G1 is right for PitWall because of PitWall's own numbers. On another workload the ranking can change completely.
 
 ## ✅ Done when
 

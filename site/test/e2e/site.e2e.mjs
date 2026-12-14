@@ -134,24 +134,26 @@ test('the Mac / Windows toggle switches the shortcuts and is remembered', async 
 
 test('quizzes score answers, explain them and reset', async () => {
   const { page } = await open(lessonWith('class="quiz"'));
-  const count = await page.$$eval('.quiz-q', (qs) => qs.length);
-  await page.click('.quiz-q:nth-child(1) .quiz-opt[data-correct="true"]');
-  await page.click('.quiz-q:nth-child(2) .quiz-opt:not([data-correct="true"])');
-  const state = await page.evaluate(() => ({
-    first: document.querySelector('.quiz-q:nth-child(1)').className,
-    second: document.querySelector('.quiz-q:nth-child(2)').className,
-    explained: !document.querySelector('.quiz-q:nth-child(1) .quiz-explain').hidden,
-    score: document.querySelector('.quiz-score').textContent,
-    locked: [...document.querySelectorAll('.quiz-q:nth-child(1) .quiz-opt')].every((b) => b.disabled),
-  }));
+  // The stage quiz, not the one-question quick checks placed through the lesson.
+  const Q = '.quiz:not(.quiz-quick)';
+  const count = await page.$$eval(`${Q} .quiz-q`, (qs) => qs.length);
+  await page.click(`${Q} .quiz-q:nth-child(1) .quiz-opt[data-correct="true"]`);
+  await page.click(`${Q} .quiz-q:nth-child(2) .quiz-opt:not([data-correct="true"])`);
+  const state = await page.evaluate((Q) => ({
+    first: document.querySelector(`${Q} .quiz-q:nth-child(1)`).className,
+    second: document.querySelector(`${Q} .quiz-q:nth-child(2)`).className,
+    explained: !document.querySelector(`${Q} .quiz-q:nth-child(1) .quiz-explain`).hidden,
+    score: document.querySelector(`${Q} .quiz-score`).textContent,
+    locked: [...document.querySelectorAll(`${Q} .quiz-q:nth-child(1) .quiz-opt`)].every((b) => b.disabled),
+  }), Q);
   assert.match(state.first, /is-right/);
   assert.match(state.second, /is-wrong/);
   assert.ok(state.explained);
   assert.ok(state.locked);
   assert.equal(state.score, `1 / ${count}`);
-  await page.click('.quiz-reset');
-  assert.equal(await page.$eval('.quiz-score', (s) => s.textContent), '');
-  assert.equal(await page.$$eval('.quiz-q.is-answered', (qs) => qs.length), 0);
+  await page.click(`${Q} .quiz-reset`);
+  assert.equal(await page.$eval(`${Q} .quiz-score`, (s) => s.textContent), '');
+  assert.equal(await page.$$eval(`${Q} .quiz-q.is-answered`, (qs) => qs.length), 0);
   await page.close();
 });
 
@@ -160,7 +162,7 @@ test('a perfect score on a Pit Quiz shows a celebration', async () => {
   for (const btn of await page.$$('.quiz-opt[data-correct="true"]')) await btn.click();
   await page.waitForSelector('.toast.is-on');
   assert.match(await page.$eval('.toast', (t) => t.textContent), /Perfect lap!/);
-  assert.match(await page.$eval('.quiz-score', (s) => s.textContent), /Perfect lap!/);
+  assert.match(await page.$eval('.quiz:not(.quiz-quick) .quiz-score', (s) => s.textContent), /Perfect lap!/);
   assert.ok(await page.$('.shower'), 'confetti shower');
   await page.close();
 });

@@ -43,21 +43,29 @@ Dumping heap to lap5.hprof ...
 Heap dump file created [259844834 bytes in 1.413 secs]
 ```
 
+```quiz
+? Why put `-XX:+HeapDumpOnOutOfMemoryError` on every production service?
+- It frees the heap by dumping it to disk, so the service survives the error
+- It makes the JVM collect more often, so a leak shows up sooner
++ It costs nothing until the JVM runs out of memory, and then it saves the evidence
+> The flag only acts at the moment of the `OutOfMemoryError`. The service still dies, but you get a snapshot of everything that filled the heap.
+```
+
 ## Step 2: Read the right column
 
 Two columns describe the heap, and only one of them tells you about leaks.
 
-- **Heap used** always climbs between collections, then drops. That's normal: it's garbage waiting to be collected.
+- **Heap used** always climbs between collections, then drops: a sawtooth. That's normal: it's garbage waiting to be collected.
 - **Heap after last GC** is what was still alive right after the most recent collection. In a healthy service it stays roughly level. Here it climbs at every GC: 45, 119, 162, 171, 198, 216, 228, 239, 249 MB.
 
 That staircase is the signature of a leak. Something keeps every session alive, and every collection finds a bit more to keep. With a 256 MB heap the pit lane lasts 78 seconds; with 8 GB it would last a few hours, which is how leaks reach production.
 
-> [!TIP]
-> You don't need PitWall's report to see this. In any GC log, the heap size *after* each collection (the number after the `->`) climbing from one GC to the next tells the same story. Dashboards that plot only "heap used" hide it.
+> [!KEY] A leak shows in the heap after GC
+> You don't need PitWall's report to see it. In any GC log, the heap size *after* each collection (the number after the `->`) climbing from one GC to the next tells the same story. Dashboards that plot only "heap used" hide it.
 
 ## Step 3: Find what's accumulating
 
-A heap dump is big and slow to analyse. A faster first step is to ask the running JVM what it holds, twice, some time apart, and compare. Start the pit lane again (the same configuration), and in a second terminal take a class histogram after about 10 seconds and again after about 40:
+A heap dump is big and slow to analyse. A faster first step is to ask the running JVM what it holds, twice, some time apart, and compare. Start the pit lane again (the same configuration), and in a second terminal take a **class histogram** (a count of live instances and bytes per class) after about 10 seconds and again after about 40:
 
 ```console
 $ jcmd <pid> GC.class_histogram | head -14
@@ -82,6 +90,14 @@ So there are two leaks, and the histogram has already told you which classes to 
 
 > [!NOTE]
 > `GC.class_histogram` runs a full GC before it counts, so everything it reports is really alive. That's exactly what you want for leak hunting, and it's also why you shouldn't run it in a tight loop on a production service.
+
+```quiz
+? Twenty `LapKey`s survive for every session, and each session looks up 20 laps. What does that ratio point at?
++ The cache adds new entries on every lookup instead of finding the ones it already has
+- The histogram counted dead keys that no GC had collected yet
+- Each session builds its own private copy of the cache
+> Sessions look up the same laps, so a working cache would stop growing. Twenty new keys per session means every lookup misses.
+```
 
 ## Step 4: Follow the references in the heap dump
 
@@ -109,6 +125,14 @@ A static `RaceControl` holds a list of listeners. Each session added one in its 
 
 > [!HINT] I don't have VisualVM, or it won't open the dump
 > The chain above is also visible in the code, now that the histogram has told you where to look. Open `PitWallSession` and read its constructor and `close()`. Then open `RaceControl` and look at what `subscribe` does with its argument.
+
+```quiz
+? Every session was closed in a try-with-resources block. Why is each one still alive?
++ `RaceControl`'s static listener list still holds the lambda that captured it
+- The session and its lambda refer to each other, and the GC can't collect a cycle
+- try-with-resources frees the memory only at the next full GC
+> Closing an object doesn't make it garbage; being unreachable does. The chain from the GC root `RaceControl.INSTANCE` still reaches every session.
+```
 
 ## Step 5: Read the two culprits
 
@@ -190,6 +214,9 @@ To remove a listener you must pass `unsubscribe` the *same object* you passed to
 
 `PitWallSession` is already used in try-with-resources, so `close()` runs at the end of every session. Now it removes the session from `RaceControl`'s list, and nothing keeps the session alive.
 
+> [!KEY] Unsubscribe with the same object you subscribed
+> Every evaluation of `this::onFlag` makes a new object. Keep the listener in a field and pass that field to both calls.
+
 ## Step 8: Write the tests that would have caught it
 
 Both leaks passed every existing test, because no test checked what was left behind. Add a small method to `RaceControl` so a test can count its listeners:
@@ -244,6 +271,17 @@ class PitLaneLeakTest {
 ```
 
 Each test states what *must not* accumulate: a closed session leaves the listener count where it was, and ten sessions watching the same 20 laps leave 20 cache entries, not 200. Run all the tests: 11 green. If you want to see them catch the bugs, undo one fix and run them again.
+
+> [!KEY] A leak test asserts what's left behind
+> Both leaks passed every existing test. Counting listeners and cache entries after the sessions close turns a slow leak into a fast, exact failure.
+
+```quiz
+? You put the old `LapKey`, without `equals` and `hashCode`, back. What does `theSameLapIsOnlyCachedOnce` do?
+- It passes: `computeIfAbsent` never adds a key twice
+- It throws `OutOfMemoryError`, because the test leaks too
++ It fails: the ten sessions leave 200 cache entries, not 20
+> Each session's keys are new objects, so each of the ten sessions adds its own 20 entries.
+```
 
 ## Step 9: Prove it in the pit lane
 
@@ -356,13 +394,13 @@ Optional, and harder. Work on a copy of your finished lab or of `checkpoints/05-
 
 ? `LapKey` has fields `car` and `lap`, but no `equals` or `hashCode`. What happens in `cache.computeIfAbsent(new LapKey(44, 7), ...)` the second time it's called for car 44, lap 7?
 - It finds the first entry, because the fields are equal
-+ It computes the stats again and adds a second entry, because the new key is a different object and `Object.equals` compares identity
 - It throws, because `HashMap` requires keys that implement `Comparable`
++ It computes the stats again and adds a second entry, because the new key is a different object and `Object.equals` compares identity
 > Without `equals` and `hashCode`, every new key object is a new key, so a cache keyed on them never hits and never stops growing. A record fixes both at once.
 
 ? Why does `unsubscribe(this::onFlag)` fail to remove the listener that `subscribe(this::onFlag)` added?
-- `onFlag` isn't public, so the method reference can't be resolved twice
 + Each evaluation of `this::onFlag` creates a new object, and lambda objects are only equal to themselves, so `List.remove` finds no match
+- `onFlag` isn't public, so the method reference can't be resolved twice
 - `ArrayList.remove` only removes elements added by the same thread
 > Keep the listener in a field and pass that same object to both `subscribe` and `unsubscribe`.
 ```
